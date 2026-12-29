@@ -1,0 +1,70 @@
+# Historical legacy-location evidence from synthetic training cases on Windows, 25 December 2026.
+# These pass counts used the former line-only metric. They cannot validate exact-claim-v2 reviews.
+# Use this file to learn the format. Measure your own workload before deploying model choices.
+# Costs are list prices in millionths of a dollar. See docs/routing.md.
+schema = 1
+baseline = "opus-high"
+
+[[offer]]
+id = "opus-high"
+client = "claude"
+model = "claude-opus-5-6"
+effort = "high"
+executor = { samples = 24, passed = 24, micros = 29050, max_bytes = 22344 }
+security_reviewer = { samples = 24, passed = 24, micros = 29050, max_bytes = 22344 }
+
+[[offer]]
+id = "opus-medium"
+client = "claude"
+model = "claude-opus-5-6"
+effort = "medium"
+executor = { samples = 24, passed = 24, micros = 25913, max_bytes = 22344 }
+security_reviewer = { samples = 24, passed = 24, micros = 25913, max_bytes = 22344 }
+
+[[offer]]
+id = "opus-low"
+client = "claude"
+model = "claude-opus-5-6"
+effort = "low"
+executor = { samples = 24, passed = 24, micros = 25574, max_bytes = 22344 }
+security_reviewer = { samples = 24, passed = 24, micros = 25574, max_bytes = 22344 }
+
+[[offer]]
+id = "sonnet-medium"
+client = "claude"
+model = "claude-sonnet-5-6"
+effort = "medium"
+executor = { samples = 24, passed = 24, micros = 14128, max_bytes = 22344 }
+security_reviewer = { samples = 24, passed = 24, micros = 14128, max_bytes = 22344 }
+
+[[offer]]
+id = "sonnet-low"
+client = "claude"
+model = "claude-sonnet-5-6"
+effort = "low"
+executor = { samples = 24, passed = 24, micros = 13174, max_bytes = 22344 }
+security_reviewer = { samples = 24, passed = 24, micros = 13174, max_bytes = 22344 }
+
+[[offer]]
+id = "haiku-high"
+client = "claude"
+model = "claude-haiku-5-5"
+effort = "high"
+executor = { samples = 24, passed = 20, micros = 1722, max_bytes = 22344 }
+security_reviewer = { samples = 24, passed = 20, micros = 1722, max_bytes = 22344 }
+
+[[offer]]
+id = "haiku-medium"
+client = "claude"
+model = "claude-haiku-5-5"
+effort = "medium"
+executor = { samples = 16, passed = 12, micros = 1053, max_bytes = 5700 }
+security_reviewer = { samples = 24, passed = 20, micros = 1243, max_bytes = 22344 }
+
+[[offer]]
+id = "haiku-low"
+client = "claude"
+model = "claude-haiku-5-5"
+effort = "low"
+executor = { samples = 16, passed = 14, micros = 781, max_bytes = 5700 }
+security_reviewer = { samples = 24, passed = 22, micros = 1034, max_bytes = 22344 }

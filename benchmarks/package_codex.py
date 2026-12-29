@@ -10,7 +10,8 @@ from release import check, checked, sha
 PLUGIN = "plugins/nisaba-v2/"
 SKILL = PLUGIN + "skills/nisaba-v2/"
 FILES = (".agents/plugins/marketplace.json", PLUGIN + "plugin.json",
-         SKILL + "SKILL.md", SKILL + "agents/openai.yaml", "Install-Nisaba.ps1", "README.md")
+         SKILL + "SKILL.md", SKILL + "agents/openai.yaml", "Install-Nisaba.ps1", "README.md",
+         "nisaba_client.py", "format_edits.py")
 
 
 def build(output):

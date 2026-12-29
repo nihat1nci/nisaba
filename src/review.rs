@@ -113,6 +113,140 @@ pub(crate) fn sensitive_source(path: &str, text: &str) -> bool {
     sensitive(&checked)
 }
 
+/// Workspace scans return paths, scores and line numbers, never file text. Withhold
+/// a file that appears to hold a credential, not every file that mentions a URL,
+/// cookie or token. Anything that returns text keeps using `sensitive`.
+pub(crate) fn holds_secret(text: &str) -> bool {
+    text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----")
+        || text.lines().any(|line| {
+            issued_key(line) || url_login(line) || assigned_secret(line) || opaque(line)
+        })
+}
+
+fn word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+// Issuer prefixes count only at a word start and with a plausible key after them.
+fn issued_key(line: &str) -> bool {
+    const PREFIXES: [&str; 17] = [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "sk-",
+        "sk_live_",
+        "rk_live_",
+        "xoxb-",
+        "xoxp-",
+        "shpat_",
+        "shpca_",
+        "shppa_",
+        "shpss_",
+        "AKIA",
+        "AIza",
+    ];
+    line.split(|c| !word(c)).any(|part| {
+        PREFIXES.iter().any(|prefix| {
+            part.strip_prefix(prefix)
+                .is_some_and(|key| key.len() >= 16 && key.bytes().any(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
+fn url_login(line: &str) -> bool {
+    line.split("://").skip(1).any(|rest| {
+        rest.split(|c: char| c.is_whitespace() || "/?#\"'`<>".contains(c))
+            .next()
+            .and_then(|authority| authority.rsplit_once('@'))
+            .and_then(|(login, _)| login.split_once(':'))
+            .is_some_and(|(_, password)| !password.is_empty() && !password.starts_with(['$', '{']))
+    })
+}
+
+// `api_key = 'value'`, `"token": "value"` or `SECRET_KEY=a1b2...`. References,
+// templates and prose are not credentials.
+fn assigned_secret(line: &str) -> bool {
+    line.match_indices(['=', ':']).any(|(at, _)| {
+        let before = line[..at].trim_end_matches([' ', '\t', '"', '\'', ':', '?']);
+        let before = before.strip_suffix("&str").unwrap_or(before);
+        let key: String = before
+            .trim_end_matches([' ', ':'])
+            .rsplit(|c| !word(c))
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let named = [
+            "password",
+            "passwd",
+            "secret",
+            "apikey",
+            "privatekey",
+            "accesskey",
+            "credential",
+            "authorization",
+            "bearer",
+            "token",
+            "cookie",
+            "xauth",
+        ]
+        .iter()
+        .any(|name| key.contains(name));
+        named && literal(line[at + 1..].trim_start_matches(['=', ':', '>', ' ', '\t']))
+    })
+}
+
+fn literal(value: &str) -> bool {
+    if let Some(quote) = value.chars().next().filter(|c| "\"'`".contains(*c)) {
+        let value = value[1..].split(quote).next().unwrap_or("");
+        let value = ["Bearer ", "Basic ", "bearer ", "basic "]
+            .iter()
+            .find_map(|scheme| value.strip_prefix(scheme))
+            .unwrap_or(value);
+        return value.len() >= 8
+            && value
+                .chars()
+                .all(|c| c.is_ascii_graphic() && !"${}<>()".contains(c));
+    }
+    let value = value
+        .split(|c: char| c.is_whitespace() || ";,\"'".contains(c))
+        .next()
+        .unwrap_or("");
+    value.len() >= 16
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_+/=-".contains(&b))
+        && value.bytes().any(|b| b.is_ascii_digit())
+        && value.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+// A long mixed-case run with digits. Embedded images and integrity hashes are public.
+fn opaque(line: &str) -> bool {
+    let mut offset = 0;
+    line.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || "_+/=-".contains(c)))
+        .any(|part| {
+            let before = &line[..offset];
+            offset += part.len();
+            !before.ends_with("base64,")
+                && !["sha256-", "sha384-", "sha512-"]
+                    .iter()
+                    .any(|kind| part.starts_with(kind))
+                && part
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .any(|run| {
+                        run.len() >= 32
+                            && run.bytes().any(|b| b.is_ascii_uppercase())
+                            && run.bytes().any(|b| b.is_ascii_lowercase())
+                            && run.bytes().filter(u8::is_ascii_digit).count() >= 3
+                    })
+        })
+}
+
 fn lexical_or_metric(before: &str, after: &str) -> bool {
     if before.ends_with("let Some(")
         && after.strip_prefix(") = ").is_some_and(|rhs| {
@@ -382,7 +516,47 @@ pub(crate) fn evaluate(budget: &Budget) -> Result<Evaluation> {
 
 #[cfg(test)]
 mod source_tests {
-    use super::{sensitive, sensitive_source};
+    use super::{holds_secret, sensitive, sensitive_source};
+
+    #[test]
+    fn scans_withhold_credentials_but_not_ordinary_web_code() {
+        for source in [
+            "api_key = 'private_marker'",
+            r#"const token = "a1b2c3d4e5";"#,
+            r#"const AUTH_TOKEN: &str = "sample-value";"#,
+            r#"{"client_secret": "zzzzzzzzzz"}"#,
+            r#"headers: { "Authorization": "Bearer abcdefgh12345" }"#,
+            "export API_KEY=abcd1234efgh5678",
+            "url = 'https://user:hunter2@example.test/db'",
+            "let key = 'ghp_0123456789abcdefABCD';",
+            "// AKIA0123456789ABCDEF",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "x('aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0dF')",
+        ] {
+            assert!(holds_secret(source), "{source}");
+        }
+        for source in [
+            r#"<a href="https://example.test/page">Home</a>"#,
+            r#"<link href="https://fonts.example.test/css2?family=Inter:wght@400;700">"#,
+            r#"<input type="password" name="password" id="Password">"#,
+            "const token = await getToken();",
+            "const token = process.env.API_TOKEN;",
+            r#"headers: { Authorization: `Bearer ${token}` }"#,
+            r#"password_label: "Enter your password","#,
+            "{{ form.cookie | default: section.settings.cookie_text }}",
+            "document.cookie = name + '=' + value;",
+            ".shopify-section-template--main-product-information { color: var(--token-color); }",
+            "background: url(data:image/png;base64,aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0dF);",
+            r#"integrity="sha384-aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0dF""#,
+            "a task-with-0123456789-long-kebab-name",
+        ] {
+            assert!(!holds_secret(source), "{source}");
+            assert!(
+                sensitive(source) || source.starts_with("a task"),
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn rust_metadata_is_scoped() {

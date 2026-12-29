@@ -17,6 +17,7 @@ Bir iade hatasını araştırıyorsun. Elinde bir işlev, iki test ve 1.900 sat�
 | İncelemeyi planlamak | [Maestro](docs/maestro.md) görev sırasını ve bütçeleri gösterir. Denemeyi kaydedip kaldığın yerden sürdürebilirsin. |
 | İlgili kodu bulmak | [Depo taraması](docs/repo.md) ilgili dosyaları ve olası testleri sıralar. |
 | Bağlamı daraltmak | [Bağlam seçimi](docs/context.md) zorunlu kodu korur. Tekrarlanan günlük satırlarını kısaltır ve dışarıda kalan bölümleri gerekçesiyle bildirir. |
+| Her adıma uygun modeli seçmek | [Yönlendirme](docs/routing.md) kayıtlı denemelere bakarak model ve efor önerir. Ucuz model önce güçlü model kadar başarılı olmalıdır. Yalnızca kaynak kodda. |
 | Kararları hatırlamak | [Yerel bellek](docs/memory.md) onayladığın notları proje ve istemciye göre ayırır. Yalnızca sağladığın oturum metinlerini arar. |
 | Bir yöntemi tekrar kullanmak | [Beceri incelemesi](docs/learning.md) önerilen değişikliği gösterir. Belirli bir sürümü onaylayabilir veya geri alabilirsin. |
 
@@ -65,6 +66,8 @@ $client = 'codex'
 ```
 
 Önizlemeyi oku. Yolları ve komutu kabul ediyorsan `YES` yaz. İstemciyi yeniden aç. Proje güvenini ve MCP iznini ayrıca değerlendir. Doctor yerel bağlantıyı denetler.
+
+**Yalnızca kaynak koddan:** [Antigravity CLI](integrations/antigravity/README.md) bağlanabilir. Claude Code ve Antigravity CLI aynı dosyaları [birlikte inceleyebilir](integrations/cross-review/README.md). Yalnızca gerçek bir kaynak satırını alıntılayan bulgular tutulur. İkisi de RC2 paketinde yer almaz.
 
 ## İlk inceleme
 

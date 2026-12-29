@@ -80,7 +80,12 @@ def stage(package, folder):
         for item in z.infolist():
             path = folder / item.filename
             assert path.resolve().is_relative_to(folder) and not path.exists()
-            assert item.file_size<256000 and (item.filename=="LICENSE" or path.suffix in {".json",".ps1",".md",".yaml"})
+            assert item.file_size<256000
+            if item.filename in {"nisaba_client.py", "format_edits.py"}:
+                expected = Path(__file__).resolve().parents[1] / "integrations/codex" / item.filename
+                assert z.read(item) == expected.read_bytes().replace(b"\r\n", b"\n")
+            else:
+                assert item.filename=="LICENSE" or path.suffix in {".json",".ps1",".md",".yaml"}
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as f:
                 f.write(z.read(item))

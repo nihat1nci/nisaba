@@ -15,6 +15,8 @@ fn dispatch(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let mut context = false;
     let mut repo = false;
     let mut git = None;
+    let mut models = None;
+    let mut baseline = false;
     let mut checkpoint = false;
     let mut one_wave = false;
     let mut host = None;
@@ -54,6 +56,10 @@ fn dispatch(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             Some("--repo-git") if git.is_none() => {
                 git = Some(PathBuf::from(args.next().ok_or(Error::Invalid)?))
             }
+            Some("--models") if models.is_none() => {
+                models = Some(PathBuf::from(args.next().ok_or(Error::Invalid)?))
+            }
+            Some("--baseline") if !baseline => baseline = true,
             Some("--checkpoint") if !checkpoint => checkpoint = true,
             Some("--one-wave") if !one_wave => one_wave = true,
             Some(_) if command.is_none() => command = Some(arg),
@@ -69,6 +75,8 @@ fn dispatch(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
         || (host.is_some() && !matches!(cmd, "memory" | "mcp" | "doctor" | "skills" | "context"))
         || ((stdio || direct || compact || context || repo) && cmd != "mcp")
         || (git.is_some() && !repo && cmd != "repo")
+        || (models.is_some() && !matches!(cmd, "mcp" | "route"))
+        || (baseline && cmd != "route")
         || (checkpoint && cmd != "simulate")
         || (one_wave && !checkpoint)
     {
@@ -100,19 +108,24 @@ fn dispatch(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     if repo || matches!(cmd, "repo" | "discover") {
         core = core.with_repo(git)?;
     }
+    if let Some(path) = models {
+        core = core.with_models(&path)?;
+    }
     let mut input = Vec::new();
     let op = match cmd {
         "mcp" => return mcp::serve(&core, io::stdin().lock(), io::stdout()),
         "doctor" => Request::Doctor,
         "readiness" => Request::Readiness,
-        "repo" | "discover" | "context" | "skills" | "memory" | "inventory" | "plan"
+        "repo" | "discover" | "context" | "skills" | "memory" | "inventory" | "plan" | "route"
         | "simulate" | "resume" => {
             let bound = u64::from(core.config().execution.max_frame_bytes);
             io::stdin().lock().take(bound + 1).read_to_end(&mut input)?;
             use crate::maestro::Mode;
             match cmd {
-                "repo" | "discover" | "context" | "memory" | "skills" => {
-                    let reply = if cmd == "repo" {
+                "repo" | "discover" | "context" | "memory" | "skills" | "route" => {
+                    let reply = if cmd == "route" {
+                        core.route(&input, baseline, &core.budget())?
+                    } else if cmd == "repo" {
                         core.repository(&input, &core.budget())?
                     } else if cmd == "discover" {
                         core.discover(&input, &core.budget())?

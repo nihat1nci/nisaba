@@ -151,6 +151,7 @@ pub struct Core {
     config: Config,
     memory_host: Option<String>,
     skill_grants: Vec<maestro::SkillId>,
+    models: Option<maestro::Catalog>,
     context_enabled: bool,
     mcp_direct: bool,
     mcp_compact: bool,
@@ -170,11 +171,53 @@ impl Core {
             root: root.to_owned(),
             memory_host: None,
             skill_grants: Vec::new(),
+            models: None,
             context_enabled: false,
             mcp_direct: false,
             mcp_compact: false,
             repo: None,
         })
+    }
+    /// Grant a model catalog that the host keeps outside the workspace.
+    pub fn with_models(mut self, path: &Path) -> Result<Self> {
+        self.models = Some(maestro::Catalog::load(path, &self.root)?);
+        Ok(self)
+    }
+    /// Plan a task and recommend a model and effort for its reads. Starts nothing.
+    /// `baseline` skips the search, for a host that escalates a failed cheaper call.
+    pub fn route(
+        &self,
+        input: &[u8],
+        baseline: bool,
+        budget: &Budget,
+    ) -> Result<serde_json::Value> {
+        require(
+            input.len() <= self.config.execution.max_frame_bytes as usize,
+            Error::Limit,
+        )?;
+        self.route_request(wire::decode(input)?, baseline, budget)
+    }
+    pub(crate) fn route_request(
+        &self,
+        mut value: serde_json::Value,
+        baseline: bool,
+        budget: &Budget,
+    ) -> Result<serde_json::Value> {
+        budget.check()?;
+        let models = self.models.as_ref().ok_or(Error::Denied)?;
+        let strongest = models.only_baseline();
+        let models = if baseline { &strongest } else { models };
+        let bytes = value
+            .as_object_mut()
+            .and_then(|fields| fields.remove("input_bytes"))
+            .and_then(|bytes| bytes.as_u64())
+            .and_then(|bytes| u32::try_from(bytes).ok())
+            .ok_or(Error::Invalid)?;
+        let task = maestro::Task::decode(value)?;
+        let plan = maestro::plan(self, &task, &maestro::Profile::offline())?;
+        let routing = maestro::route(&plan, models, bytes)?;
+        budget.check()?;
+        Ok(serde_json::to_value(routing)?)
     }
     pub fn decode_task(&self, input: &[u8]) -> Result<maestro::Task> {
         require(

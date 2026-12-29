@@ -10,7 +10,11 @@ use std::{
 };
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const TOOLS: [(&str, &str); 9] = [
+const TOOLS: [(&str, &str); 10] = [
+    (
+        "nisaba_route",
+        "Recommend a model and effort for the reads of a task from trials the host recorded. Pass the total size of the files in input_bytes. Advisory. Starts no model and grants no delegation.",
+    ),
     (
         "nisaba_repo",
         "Rank workspace source files and declaration lines, optionally report Git change spans. Scan returns untrusted metadata only. Clear forgets this session's ranking cache.",
@@ -55,6 +59,7 @@ fn enabled(core: &Core, name: &str) -> bool {
         "nisaba_memory" => core.memory_host.is_some(),
         "nisaba_context" => core.context_enabled,
         "nisaba_repo" => core.repo.is_some(),
+        "nisaba_route" => core.models.is_some(),
         "nisaba_skill_review" => !core.skill_grants.is_empty(),
         _ => true,
     }
@@ -80,7 +85,7 @@ fn review_snippet() -> Value {
 fn tools(core: &Core) -> Vec<Value> {
     TOOLS.iter().filter(|(name,_)|enabled(core,name)).map(|(name,description)|{
         let mut schema=json!({"type":"object","properties":{},"required":[],"additionalProperties":false});
-        if matches!(*name,"nisaba_plan"|"nisaba_simulate"|"nisaba_context"){
+        if matches!(*name,"nisaba_plan"|"nisaba_simulate"|"nisaba_context"|"nisaba_route"){
             schema["required"]=json!(["id","revision","intent"]);
             let label=json!({"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"});
             let bound=|min,max|json!({"type":"integer","minimum":min,"maximum":max});
@@ -129,6 +134,10 @@ fn tools(core: &Core) -> Vec<Value> {
                     "window_tokens":{"type":"integer","minimum":1,"maximum":524288},
                     "output_tokens":{"type":"integer","minimum":0,"maximum":65536}
                 }});
+        }
+        if *name=="nisaba_route"{
+            schema["required"]=json!(["id","revision","intent","input_bytes"]);
+            schema["properties"]["input_bytes"]=json!({"type":"integer","minimum":1,"maximum":262144});
         }
         if matches!(*name,"nisaba_plan"|"nisaba_context"){
             schema["properties"]["compact"]=json!({"type":"boolean","default":core.mcp_compact});
@@ -262,8 +271,13 @@ fn invoke(core: &Core, mut call: Call, budget: &Budget) -> Result<Value> {
         )?;
         return Ok(result);
     }
-    if matches!(call.name.as_str(), "nisaba_memory" | "nisaba_skill_review") {
-        let data = if call.name == "nisaba_skill_review" {
+    if matches!(
+        call.name.as_str(),
+        "nisaba_memory" | "nisaba_skill_review" | "nisaba_route"
+    ) {
+        let data = if call.name == "nisaba_route" {
+            core.route_request(call.arguments, false, budget)?
+        } else if call.name == "nisaba_skill_review" {
             core.skill_review(call.arguments, budget)?
         } else {
             core.recall(call.arguments, budget)?
@@ -341,12 +355,16 @@ impl Session {
                     return invalid();
                 }
                 let review = call.name == "nisaba_review";
+                let scan = call.name == "nisaba_repo";
                 match invoke(core, call, budget) {
                     Ok(result) => result,
                     Err(Error::Cancelled) => return None,
                     Err(e) => {
                         let msg = match e {
                             Error::Timeout => "Request timed out.",
+                            Error::Limit if scan => {
+                                "Resource limit reached. Exclude large folders in .nisabaignore or open a smaller workspace."
+                            }
                             Error::Limit => "Resource limit reached.",
                             _ if review => {
                                 "Input refused. Use small, non-sensitive Python examples and valid labels."

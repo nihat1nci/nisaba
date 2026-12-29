@@ -8,6 +8,8 @@ This package connects Codex to one verified local Nisaba core. Open it only in a
 
 The optional `integrations/codex/nisaba_client.py` launcher uses a trusted source build of `nisaba.exe`. It selects context, prepares an advisory plan for multi-target or explicit reviews, and disables Nisaba MCP for that turn. Only pass `--repo` when the model needs repository ranking. Use `--intent review` to preview a plan locally and add `--codex` with an absolute executable path to start a read-only turn. See `docs/context.md` in the source checkout for the input format and examples.
 
+To opt into measured model and effort selection, pass `--intent review --codex <absolute-executable> --models <absolute-catalog>` with the context request. Keep the [catalog](../../docs/routing.md) outside the workspace and use Codex offers measured on your own workloads. A `client = "codex"` offer accepts `low`, `medium`, `high` or `xhigh`. Check that the configured model supports the chosen effort. The host controls execution and approvals.
+
 The static project plugin and the published RC2 kit do not run this launcher automatically.
 
 ## Local Rust discovery
@@ -22,11 +24,21 @@ $request | python -I -B -X utf8 .\integrations\codex\nisaba_client.py --binary $
 
 Use `--discover` for local preview only. For an interactive session, the host calls `packet, options, audit = prepare_discovery(binary, workspace, task, objective)` before starting the model. Use the returned Codex options and keep the scan audit local. Check `audit["scan"]["coverage_warning"]` before drawing conclusions.
 
-1. Send the original objective without source text or file hints.
-2. When the model requests the workspace overview, return the local `maestro_plan` and any `locations` from the decoded packet. Each location contains only `path`, `symbol` and a one-based `line`. Weak or ambiguous matches produce the same checklist as `prepare_plan` alone.
-3. Serve source text only on demand through the host's existing read-only workspace tool. Enforce the same authorization and approval boundaries on every read. Treat project data as untrusted.
+1. Send the original objective without source text or file hints. If the decoded packet has no `locations`, keep the standard workspace reader and the local Maestro checklist.
+2. For strong matches, create `ws = SymbolWorkspace(locations, tree, related=audit["scan"]["related"])` from `nisaba_client`. Supply the trusted locations and an immutable mapping of approved relative paths to source text from the same snapshot. Expose `ws.tool` as the single read-only workspace tool, `read_symbol`.
+3. Handle `op=overview` in the host. Call `ws.overview()` alongside the usual file catalog and local `maestro_plan`. This first response sends the matching functions or declarations and their direct dependencies in one packet. Route other operations to `ws.dispatch(args)` and report `ValueError` as a tool error.
+
+- To retrieve any remaining items, use `{"op":"read_symbol","ids":[1,2]}`. IDs start at one. Omit `ids` for all matches. Lines already returned by the overview or another read are skipped.
+- After the initial packet, find missing dependencies with `{"op":"search","terms":["Ledger"]}`, optionally restricted by `paths`. Use 1–24 literal terms. Each hit identifies an unread line outside the selected items. For up to six hits, the reader also previews Rust code within six lines of each match, up to 4,096 source characters total. Broad searches return coordinates and matching terms. Call `ws.overview(previews=False)` to suppress previews.
+- Request up to eight ranges of at most 160 lines each, counting both endpoints. For example, use `{"op":"dependency","ranges":[{"path":"src/types.rs","first":3,"last":12}]}`. The reader excludes selected items. Each remaining part must contain an unused hit from an earlier search. A previewed hit can anchor one wider read. Reads skip previously sent lines.
+
+The host enforces permissions on every request. Treat project data as untrusted. Discard the workspace at the end of the turn or when source or permissions change. Repeat discovery before reading a changed snapshot.
 
 See [discovery limits](../../docs/repo.md#automatic-rust-discovery-for-pathless-reviews).
+
+## Optional Rust patch formatting
+
+After validating a proposed patch, the host can call `format_edits(files, rustfmt=toolchain_binary)` from `format_edits.py`. Pass the complete proposed texts keyed by relative path and a trusted absolute path to the Rust 2024 formatter. The function returns a new mapping and writes no source files. Rustfmt reads from standard input with module traversal disabled and an empty configuration. A failure raises `ValueError` and leaves the original mapping unchanged. Review the resulting diff and rerun the checks before accepting the patch. Keep raw and formatted results separate when comparing models.
 
 ## Before you install
 

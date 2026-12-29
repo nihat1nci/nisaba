@@ -2,6 +2,7 @@
 //! compat/python/optimize.py at f1b786ca (Apache-2.0). One cache per Core.
 mod discover;
 mod git;
+mod related;
 mod scan;
 
 use crate::{Budget, Core, Error, Result, files, maestro::context::terms, require, review, wire};
@@ -42,6 +43,9 @@ enum Input {
     },
 }
 
+/// Candidate files per scan, cached generation and Git comparison.
+const MAX_FILES: usize = 1024;
+
 type Key = [u8; 32];
 #[derive(Debug, Clone, Copy, Serialize)]
 struct Signal {
@@ -68,7 +72,7 @@ impl Generation {
         h.finalize().into()
     }
     fn valid(&self) -> bool {
-        self.rows.len() <= 512
+        self.rows.len() <= MAX_FILES
             && self.at.elapsed() < Duration::from_secs(300)
             && Self::checksum(&self.rows) == self.seal
     }
@@ -186,8 +190,86 @@ fn rust_rank(
     Ok((path_score + best, line))
 }
 
+// Whole names, their camelCase parts and singular forms. The same folding applies to the
+// query, so "webhook retry" reaches webhooks.js and retryDelay. Rust keeps rust_terms.
+fn words(text: &str) -> BTreeSet<String> {
+    let mut parts = String::with_capacity(text.len() + 16);
+    let mut lower = false;
+    for c in text.chars() {
+        if c.is_uppercase() && lower {
+            parts.push(' ');
+        }
+        lower = c.is_lowercase() || c.is_numeric();
+        parts.push(c);
+    }
+    let mut all = terms(text);
+    all.extend(terms(&parts));
+    all.into_iter()
+        .map(|word| match word.strip_suffix('s') {
+            Some(stem) if stem.len() > 2 && !stem.ends_with('s') => stem.to_owned(),
+            _ => word,
+        })
+        .collect()
+}
+
+// Names a template or stylesheet line introduces: a leading CSS selector or custom
+// property, a Liquid partial, or an element id. No parsing and no nested markup.
+fn markup_names(row: &str) -> impl Iterator<Item = &str> {
+    let row = row.trim_start();
+    let selector = row
+        .strip_prefix("--")
+        .or_else(|| row.strip_prefix(['.', '#']))
+        .and_then(|s| s.split([' ', ',', ':', '{', '>', '.']).next());
+    let partial = row
+        .split_once("{%")
+        .map(|(_, tag)| tag.trim_start_matches('-').trim_start())
+        .and_then(|tag| {
+            ["render ", "section ", "sections ", "include ", "block "]
+                .iter()
+                .find_map(|kind| tag.strip_prefix(kind))
+        })
+        .and_then(quoted);
+    let id = row.split_once(" id=").and_then(|(_, value)| quoted(value));
+    [selector, partial, id].into_iter().flatten()
+}
+
+fn quoted(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    text[1..].split_once(quote).map(|(name, _)| name)
+}
+
+/// The name that a line declares in the supported languages.
+fn declaration(row: &str) -> Option<&str> {
+    let mut words = row.split_whitespace().skip_while(|w| {
+        matches!(
+            *w,
+            "pub" | "pub(crate)" | "export" | "async" | "public" | "static" | "default" | "unsafe"
+        )
+    });
+    matches!(
+        words.next()?,
+        "fn" | "function"
+            | "struct"
+            | "enum"
+            | "class"
+            | "interface"
+            | "const"
+            | "type"
+            | "func"
+            | "trait"
+            | "fun"
+            | "def"
+            | "module"
+    )
+    .then(|| words.next())
+    .flatten()?
+    .split(|c: char| !c.is_alphanumeric() && c != '_')
+    .next()
+}
+
 fn rank(path: &str, code: &str, query: &BTreeSet<String>, budget: &Budget) -> Result<Signal> {
-    let overlap = |name: &str| terms(name).intersection(query).count();
+    let overlap = |name: &str| words(name).intersection(query).count();
     let mut score = overlap(path);
     let mut best = 0;
     let mut line = None;
@@ -213,34 +295,24 @@ fn rank(path: &str, code: &str, query: &BTreeSet<String>, budget: &Budget) -> Re
             symbol(name, n);
         }
     } else {
+        let markup = path.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext,
+                "html" | "htm" | "css" | "scss" | "liquid" | "vue" | "svelte"
+            )
+        });
+        // Templates and single-file components are referenced by file name.
+        if let Some((stem, "liquid" | "vue" | "svelte")) = path.rsplit_once('.') {
+            symbol(stem.rsplit('/').next().unwrap_or(stem), 1);
+        }
         for (i, row) in code.lines().enumerate() {
             budget.check()?;
-            let mut words = row.split_whitespace().skip_while(|w| {
-                matches!(
-                    *w,
-                    "pub"
-                        | "pub(crate)"
-                        | "export"
-                        | "async"
-                        | "public"
-                        | "static"
-                        | "default"
-                        | "unsafe"
-                )
-            });
-            if let Some(
-                "fn" | "function" | "struct" | "enum" | "class" | "interface" | "const" | "type"
-                | "func" | "trait",
-            ) = words.next()
-                && let Some(token) = words.next()
-            {
-                symbol(
-                    token
-                        .split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .next()
-                        .unwrap_or(""),
-                    i + 1,
-                );
+            if let Some(name) = declaration(row) {
+                symbol(name, i + 1);
+            } else if markup {
+                for name in markup_names(row) {
+                    symbol(name, i + 1);
+                }
             }
         }
     }
@@ -330,7 +402,7 @@ impl Core {
         } else {
             BTreeMap::new()
         };
-        let words = terms(&query);
+        let query_words = words(&query);
         let rust_words = rust_terms(&query);
         let mut ns = Sha256::new();
         ns.update(serde_json::to_vec(&(
@@ -365,7 +437,10 @@ impl Core {
                 *s
             } else {
                 let code = std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?;
-                if review::sensitive_source(path, code) {
+                if review::holds_secret(code)
+                    || (local_locations && review::sensitive_source(path, code))
+                {
+                    snap.skipped.sensitive += 1;
                     continue;
                 }
                 rank(
@@ -374,7 +449,7 @@ impl Core {
                     if path.ends_with(".rs") {
                         &rust_words
                     } else {
-                        &words
+                        &query_words
                     },
                     budget,
                 )?
@@ -388,22 +463,23 @@ impl Core {
             (Reverse(s.score), Reverse(changed), s.test, path)
         });
         let count = ranked.len();
-        let locations = if local_locations {
-            Some(discover::locations(
-                &ranked,
-                &snap.sources,
-                limit.into(),
-                &rust_words,
-            )?)
+        let (locations, related) = if local_locations {
+            let (sites, deps) =
+                discover::locations(&ranked, &snap.sources, limit.into(), &rust_words, budget)?;
+            (Some(sites), deps)
         } else {
-            None
+            (
+                None,
+                related::files(&ranked, &snap.sources, limit.into(), budget)?,
+            )
         };
         let top=ranked.into_iter().take(limit.into()).map(|(path,signal,changed)|
             json!({"path":path,"context":signal,"changed":git.then_some(changed)})).collect::<Vec<_>>();
         let diff = changes.values().take(limit.into()).collect::<Vec<_>>();
-        let mut output = json!({"schema":1,"indexed":count,"entries":snap.entries,"files":top,
+        let mut output = json!({"schema":1,"indexed":count,"entries":snap.entries,"files":top,"related":related,
             "coverage_warning":(snap.source_entries > count)
                 .then_some("Some source entries were excluded from the index. Review coverage is incomplete."),
+            "skipped":snap.skipped,
             "git":git.then(||json!({"changed":changes.len(),"files":diff})),
             "cache":{"hits":hits,"misses":count-hits,"policy":cache}});
         if let Some(locations) = locations {

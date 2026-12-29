@@ -248,10 +248,71 @@ fn overlapping_writes_are_exclusive_and_invalid_paths_rejected() {
 }
 
 #[test]
+fn route_syntax_is_only_allowed_in_safe_path_components() {
+    let core = Core::open(&root()).unwrap();
+    let mut t = task(Intent::Review);
+    for path in [
+        "app/[slug]/page.tsx",
+        "app/(tr)/page.tsx",
+        "app/$id/page.tsx",
+        "pages/[[...slug]].tsx",
+    ] {
+        t.paths = vec![path.into()];
+        plan(&core, &t, &Profile::offline()).unwrap();
+    }
+    for path in [
+        "app/[slug]/../x",
+        "(tr)/.git/config",
+        "app/$id/CON.tsx",
+        "app/$id./x",
+        "app/[slug]/foo:bar",
+    ] {
+        t.paths = vec![path.into()];
+        assert!(plan(&core, &t, &Profile::offline()).is_err(), "{path}");
+    }
+    t.paths.clear();
+    t.id = "[slug]".into();
+    assert!(plan(&core, &t, &Profile::offline()).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_snapshot_replace_removes_the_temporary_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = root();
+    let core = Core::open(&dir).unwrap();
+    let task = task(Intent::Review);
+    let first = run(&core, &task, &Simulation, Mode::OneWave);
+    let store = dir.join(".nisaba/maestro");
+    let dest = store.join(format!("{}.json", first.snapshot.job_id));
+    let original = fs::read(&dest).unwrap();
+    // Allow reading the previous checkpoint, but block replacement until close.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&dest)
+        .unwrap();
+    assert!(execute(&core, &task, &Simulation, Mode::Resume, &core.budget()).is_err());
+    drop(file);
+    assert_eq!(fs::read(dest).unwrap(), original);
+    assert_eq!(fs::read_dir(store).unwrap().count(), 2);
+    assert_eq!(
+        run(&core, &task, &Simulation, Mode::Resume).state,
+        Completed
+    );
+}
+
+#[test]
 fn consent_is_outside_input_and_skills_are_scoped() {
     let core = Core::open(&root()).unwrap();
     let t = task(Intent::Publish);
     let mut m = Mock::new();
+    let mut missing = t.clone();
+    missing.paths.clear();
+    assert_eq!(
+        plan(&core, &missing, &m.profile).unwrap_err(),
+        Error::Invalid
+    );
     m.profile.skills = vec!["tests"];
     let p = plan(&core, &t, &m.profile).unwrap();
     assert_eq!(

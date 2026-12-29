@@ -7,6 +7,7 @@ mod signals;
 pub use learning::SkillId;
 mod ledger;
 mod plan;
+mod route;
 mod run;
 use crate::{Budget, Core, Error, Result, V1, require};
 pub use ledger::{Limits, Usage};
@@ -14,6 +15,7 @@ pub use plan::{
     Capability, Intent, Measurement, Model, Node, Parallel, Plan, Profile, Role, Scope, SkillRoute,
     Step, Task, plan, schedule,
 };
+pub use route::{Catalog, Client, Effort, ModelCall, Offer, Routing, Trials, route};
 pub use run::execute;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -1,10 +1,28 @@
 //! Port of NEE compat/python/optimize.py discover (f1b786ca, Apache-2.0).
 use super::*;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_SOURCE: u64 = 256 * 1024;
 const MAX_TOTAL: usize = 8 * 1024 * 1024;
+const READERS: usize = 8;
+
+// Files with a supported extension that never reach the index, by reason.
+// Counts only. A skipped path or its contents must not appear in a response.
+#[derive(Default, Serialize)]
+pub(super) struct Skipped {
+    pub name: usize,
+    pub ignored: usize,
+    pub linked: usize,
+    pub oversized: usize,
+    pub not_text: usize,
+    pub sensitive: usize,
+    /// Unopened folders. The files inside them are unknown and not counted above.
+    pub folders: usize,
+}
 
 #[derive(Default)]
 pub(super) struct Snapshot {
@@ -14,6 +32,7 @@ pub(super) struct Snapshot {
     directories: BTreeSet<String>,
     pub entries: usize,
     pub source_entries: usize,
+    pub skipped: Skipped,
     pub bytes: usize,
     pub ignore: Sha256,
 }
@@ -24,7 +43,8 @@ fn part_ok(part: &str) -> bool {
         && (1..=120).contains(&part.len())
         && part
             .chars()
-            .all(|c| c.is_alphanumeric() || " ._-+@".contains(c))
+            // Web frameworks name route folders [slug], (group) and $id.
+            .all(|c| c.is_alphanumeric() || " ._-+@[]()$".contains(c))
         && !crate::device_name(part)
         && !review::sensitive(part)
         && !matches!(
@@ -64,7 +84,19 @@ fn part_ok(part: &str) -> bool {
         )
 }
 
+// Read the link itself. Following it could reach another volume or a network share.
+#[cfg(windows)]
+fn linked_folder(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x10 != 0
+}
+#[cfg(not(windows))]
+fn linked_folder(_: &fs::Metadata) -> bool {
+    false
+}
+
 fn supported(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
     name.rsplit_once('.').is_some_and(|(base, ext)| {
         !base.ends_with(".min")
             && matches!(
@@ -82,6 +114,20 @@ fn supported(name: &str) -> bool {
                     | "cpp"
                     | "md"
                     | "toml"
+                    | "html"
+                    | "htm"
+                    | "css"
+                    | "scss"
+                    | "liquid"
+                    | "vue"
+                    | "svelte"
+                    | "php"
+                    | "rb"
+                    | "kt"
+                    | "swift"
+                    | "sh"
+                    | "ps1"
+                    | "sql"
             )
     })
 }
@@ -227,33 +273,91 @@ impl Snapshot {
                 self.source_entries += usize::from(supported(&part));
                 if part_ok(&part) {
                     children.push(part);
+                } else if entry.file_type()?.is_dir() {
+                    self.skipped.folders += 1;
+                } else {
+                    self.skipped.name += usize::from(supported(&part));
                 }
             }
         }
         children.sort_unstable();
+        let mut files = Vec::new();
         for part in children {
             budget.check()?;
             let name = format!("{prefix}{part}");
+            let path = dir.join(&part);
             if name.len() > 320 || self.ignored(&name) {
+                if path.symlink_metadata()?.is_dir() {
+                    self.skipped.folders += 1;
+                } else {
+                    self.skipped.ignored += usize::from(supported(&part));
+                }
                 continue;
             }
             require(self.seen.insert(name.to_lowercase()), Error::Conflict)?;
-            let path = dir.join(&part);
             let meta = path.symlink_metadata()?;
             if files::plain(&meta).is_err() {
+                if linked_folder(&meta) {
+                    self.skipped.folders += 1;
+                } else {
+                    self.skipped.linked += usize::from(supported(&part));
+                }
                 continue;
             }
             if meta.is_dir() {
                 if files::exists(&path.join(".git"))? {
+                    self.skipped.folders += 1;
                     continue;
                 }
                 self.directories.insert(name.to_lowercase());
                 self.walk(&path, &(name + "/"), depth + 1, budget)?;
-            } else if meta.is_file() && supported(&part) && meta.len() <= MAX_SOURCE {
-                require(self.sources.len() < 512, Error::Limit)?;
-                let bytes = match files::read(&path, MAX_SOURCE) {
-                    Ok(b) => b,
-                    Err(Error::Denied | Error::Limit) => continue,
+            } else if meta.is_file() && supported(&part) {
+                if meta.len() > MAX_SOURCE {
+                    self.skipped.oversized += 1;
+                    continue;
+                }
+                files.push((name, path));
+            }
+        }
+        self.load(files, budget)
+    }
+
+    // Opening a cold file can be slow on Windows, so overlap the waits. The caller
+    // still holds every ancestor directory. A batch bounds unaccounted memory.
+    fn load(&mut self, files: Vec<(String, PathBuf)>, budget: &Budget) -> Result<()> {
+        let mut files = files.into_iter().peekable();
+        while files.peek().is_some() {
+            let batch: Vec<_> = files.by_ref().take(READERS * 4).collect();
+            let loaded = std::thread::scope(|scope| {
+                let readers: Vec<_> = batch
+                    .chunks(batch.len().div_ceil(READERS))
+                    .map(|part| {
+                        scope.spawn(move || {
+                            part.iter()
+                                .map(|(_, path)| {
+                                    budget.check()?;
+                                    files::read(path, MAX_SOURCE)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                readers
+                    .into_iter()
+                    .map(|reader| reader.join().map_err(|_| Error::Storage))
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            for ((name, _), read) in batch.into_iter().zip(loaded.into_iter().flatten()) {
+                let bytes = match read {
+                    Ok(bytes) => bytes,
+                    Err(Error::Denied) => {
+                        self.skipped.linked += 1;
+                        continue;
+                    }
+                    Err(Error::Limit) => {
+                        self.skipped.oversized += 1;
+                        continue;
+                    }
                     Err(e) => return Err(e),
                 };
                 self.bytes += bytes.len();
@@ -263,7 +367,10 @@ impl Snapshot {
                     .any(|b| *b < 32 && !matches!(b, b'\t' | b'\r' | b'\n'))
                     && std::str::from_utf8(&bytes).is_ok()
                 {
+                    require(self.sources.len() < MAX_FILES, Error::Limit)?;
                     self.sources.insert(name, bytes);
+                } else {
+                    self.skipped.not_text += 1;
                 }
             }
         }

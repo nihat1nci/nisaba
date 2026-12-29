@@ -13,7 +13,8 @@ sys.path.insert(0, str(here.parent))
 sys.path.insert(0, str(here.parents[1] / "integrations/codex"))
 from codex import Host, env_for
 from context_cases import sample
-from nisaba_client import NisabaClient, model_plan, prepare_discovery, prepare_plan, prepare_turn
+from nisaba_client import (FunctionReader, NisabaClient, SymbolWorkspace, codex_route, model_plan,
+                           prepare_discovery, prepare_plan, prepare_turn)
 
 
 def cut_once(exe, marker):
@@ -149,9 +150,152 @@ def check_routing(exe, root):
     assert not list(root.iterdir())
 
 
+def check_function_reads(locations, source):
+    path = "orders.rs"
+    lines = source.splitlines(keepends=True)
+    reader = FunctionReader(locations)
+    assert reader.read(path, source) == [(1, 1, lines[0]), (3, 5, "".join(lines[2:]))]
+    assert reader.read(path, source) == []
+    assert reader.read(path, source, 1, 4) == [(2, 2, lines[1])]
+    assert reader.read(path, source, 2, 5) == []
+
+    # Authorization is external. History is per path and revision.
+    assert reader.read("other.rs", source) == []
+    assert reader.read("other.rs", source, 3, 4) == [(3, 4, "".join(lines[2:4]))]
+    assert reader.read(path, source.replace("checkout", "cart"), 1, 1) == [(1, 1, lines[0])]
+
+    # A fresh turn may read again. Truncation must not consume unsent lines.
+    reader = FunctionReader(locations)
+    assert reader.read(path, source, 3, 5, max_chars=len(lines[2]) + 1) == [(3, 3, lines[2])]
+    assert reader.read(path, source, 3, 5) == [(4, 5, "".join(lines[3:]))]
+
+
+def check_symbol_workspace(locations, source):
+    tree = {"orders.rs": source, "extra.rs": "fn helper() {\n    work();\n}\n" + "// pad\n" * 160}
+    workspace = SymbolWorkspace(locations, tree)
+    assert workspace.tool["name"] == "read_symbol"
+    call = workspace.dispatch
+
+    def blocked(**args):
+        try:
+            result = call(args)
+        except ValueError:
+            return
+        assert not any(s in result for s in ("pub fn", "fn checkout", "submit_order();",
+                                              "// unrelated", "fn helper", "work();", "// pad"))
+
+    extra = dict(path="extra.rs", first=1, last=3)
+    blocked(op="search", terms=["helper"])
+    blocked(op="dependency", ranges=[extra])
+    for ids in ([], [0], [True], [3], [1, 3]):
+        blocked(op="read_symbol", ids=ids)
+    first = call(dict(op="read_symbol", ids=[1]))
+    assert "pub fn submit_order" in first and "fn checkout" not in first and "// unrelated" not in first
+    blocked(op="read_symbol", ids=[1])
+    blocked(op="dependency", ranges=[extra])
+    blocked(op="dependency", ranges=[dict(path="orders.rs", first=3, last=5)])
+    # A dependency hit between two selected items cannot reveal the unread caller.
+    hits = call(dict(op="search", terms=["unrelated", "checkout"], paths=["orders.rs"]))
+    assert "orders.rs:2:" in hits and "checkout" not in hits and "// unrelated" not in hits
+    gap = call(dict(op="dependency", ranges=[dict(path="orders.rs", first=1, last=5)]))
+    assert "// unrelated" in gap and "submit_order" not in gap and "checkout" not in gap
+    rest = call(dict(op="read_symbol"))
+    assert "fn checkout" in rest and "submit_order();" in rest and "pub fn" not in rest
+    blocked(op="read_symbol")
+
+    assert "helper" in call(dict(op="search", terms=["helper"], paths=["extra.rs"]))
+    blocked(op="dependency", ranges=[dict(extra, last=161)])
+    blocked(op="dependency", ranges=[dict(extra, first=2)])
+    blocked(op="dependency", ranges=[dict(extra, path="../extra.rs")])
+    assert "work();" in call(dict(op="dependency", ranges=[extra]))
+    blocked(op="dependency", ranges=[extra])
+
+
+def check_search_previews():
+    sites = [dict(path="api.rs", symbol="pay", first=1, last=1,
+                  line=1, kind="definition", owner="pay")]
+    tree = {"api.rs": "fn pay() {}\n// nearby\n", "tests/checkout.rs": "".join(
+        f"// row {i}.\n" for i in range(1, 31)),
+        "large.rs": "// oversize " + "x" * 4096 + "\n", "setup.toml": "name='preview'\n"}
+    ws = SymbolWorkspace(sites, tree)
+    ws.overview()
+    search = dict(op="search", terms=["row 10.", "row 12."] + [f"missing{i}" for i in range(22)])
+    reply = ws.dispatch(search)
+    assert reply.count("// row 10.") == 1 and reply.count("// row 12.") == 1
+    assert "// row 3." not in reply and "// row 19." not in reply
+    assert "no unread" in ws.dispatch(search)
+    extra = dict(op="dependency", ranges=[dict(path="tests/checkout.rs", first=1, last=20)])
+    body = ws.dispatch(extra)
+    assert "// row 1." in body and "// row 20." in body and "// row 10." not in body
+    for bad in (extra, dict(search, terms=search["terms"] + ["too many"]), dict(search, paths=["../x"])):
+        try:
+            ws.dispatch(bad)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid or repeated expansion")
+    assert "fn pay" not in ws.dispatch(dict(op="search", terms=["nearby"]))
+    for key in ("row", "oversize", "name="):
+        assert "=== " not in ws.dispatch(dict(op="search", terms=[key]))
+    ws = SymbolWorkspace(sites, tree)
+    ws.overview(previews=False)
+    assert "=== " not in ws.dispatch(search)
+    assert "// row 10." in ws.dispatch(extra)
+
+
+def check_bundle(exe, root, task):
+    root.mkdir()
+    tree = {"orders.rs": "pub fn submit_order() { clock::read_time(); }\n",
+            "clock.rs": "fn read_time() -> u32 {\n    42\n}\nfn unused() {}\n"}
+    for path, text in tree.items():
+        (root / path).write_text(text, encoding="utf8")
+    preview, _, audit = prepare_discovery(exe, root, task, "submit_order")
+    assert "42" not in preview and "read_time" not in preview
+    sites = json.loads(preview)["locations"]
+    deps = audit["scan"]["related"]
+    assert deps == [dict(path="clock.rs", symbol="read_time", first=1, last=3, line=1, for_ids=[1])]
+    ws = SymbolWorkspace(sites, tree, related=deps)
+    packet = ws.overview()
+    assert "pub fn submit_order" in packet and "42" in packet and "unused" not in packet
+    assert "=== " not in ws.overview() and "=== " not in ws.dispatch(dict(op="read_symbol"))
+    for bad in (dict(path="../clock.rs"), dict(for_ids=[True]), dict(last=50), dict(symbol="unseen")):
+        try:
+            SymbolWorkspace(sites, tree, related=[dict(deps[0], **bad)])
+        except ValueError:
+            continue
+        raise AssertionError("Invalid dependency accepted")
+    (root / "clock.rs").write_text("fn read_time() { let password = \"secret\"; }", encoding="utf8")
+    _, _, audit = prepare_discovery(exe, root, task, "submit_order")
+    assert not audit["scan"]["related"]
+
+
+def check_codex_route(exe, root, task):
+    # Synthetic host evidence, never an installed catalog or a real provider call.
+    models = root.parent / "test-models.toml"
+    def offer(name, effort, price):
+        trials = f"{{samples=12,passed=12,micros={price},max_bytes=4096}}"
+        return (f'[[offer]]\nid="{name}"\nclient="codex"\nmodel="{name}"\neffort="{effort}"\n'
+                f'executor={trials}\nsecurity_reviewer={trials}\n')
+
+    models.write_text('schema=1\nbaseline="strong"\n' + offer("strong", "high", 1000)
+                      + offer("fast", "low", 500), encoding="utf8")
+    args, route = codex_route(exe, root, task, models, 4096)
+    assert args == ["--model", "fast", "--effort", "low"] and route["reason"] == "measured"
+    args, route = codex_route(exe, root, task, models, 4097)
+    assert args == ["--model", "strong", "--effort", "high"] and route["reason"] == "outside_measured_size"
+    models.write_text('schema=1\nbaseline="strong"\n' + offer("strong", "high", 1000).replace('"codex"', '"agy"'),
+                      encoding="utf8")
+    try:
+        codex_route(exe, root, task, models, 100)
+    except ValueError:
+        return
+    raise AssertionError("Non-Codex offer accepted")
+
+
 def check_local_discovery(exe, root):
     root.mkdir()
     task = dict(id="local", revision="r1", intent="review", paths=[])
+    check_bundle(exe, root.parent / "bundle", task)
+    check_codex_route(exe, root, task)
     plan, expected = prepare_plan(exe, root, task)
     plain = {"maestro_plan": model_plan(plan)}
 
@@ -170,11 +314,27 @@ def check_local_discovery(exe, root):
     packet, audit = check("close_ledger")
     assert audit["candidates"] == ["entry.rs"] and audit["scan"]["coverage_warning"]
     # Exact packet shape excludes signatures, bodies, comments and other scan metadata.
-    assert packet == {**plain, "locations": [dict(path="entry.rs", symbol="close_ledger", line=10)]}
+    definition = dict(path="entry.rs", symbol="close_ledger", line=10, kind="definition",
+                      first=10, last=10, owner="close_ledger")
+    assert packet == {**plain, "locations": [definition]}
     assert check("ledger")[0] == plain  # one weak match
     for name in ("one", "two", "three"):
         (root / (name + ".rs")).write_text("fn close_ledger() {}", encoding="utf8")
     assert check("close_ledger")[0] == plain  # four interchangeable candidates
+
+    source = "pub fn submit_order() {}\r\n// unrelated\r\nfn checkout() {\r\n    submit_order();\r\n}\r\n"
+    (root / "orders.rs").write_bytes(source.encode())
+    packet, audit = check("submit_order")
+    assert audit["candidates"] == ["orders.rs"]
+    assert packet == {**plain, "locations": [
+        dict(path="orders.rs", symbol="submit_order", line=1, kind="definition",
+             first=1, last=1, owner="submit_order"),
+        dict(path="orders.rs", symbol="submit_order", line=4, kind="call",
+             first=3, last=5, owner="checkout"),
+    ]}
+    check_function_reads(packet["locations"], source)
+    check_symbol_workspace(packet["locations"], source)
+
     for change in (dict(paths=["entry.rs"]), dict(intent="publish")):
         try:
             prepare_discovery(exe, root, dict(task, **change), "close_ledger")
@@ -257,5 +417,6 @@ if __name__ == "__main__":
         cut_once(sys.argv[2], Path(sys.argv[3]))
     else:
         negative_checks()
+        check_search_previews()
         with TemporaryDirectory() as tmp:
             exercise(Path(sys.argv[1]).resolve(strict=True), sys.argv[2], Path(tmp))

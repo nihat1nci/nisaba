@@ -89,10 +89,14 @@ impl Journal {
             state.seq
         ));
         create(&tmp, &bytes)?;
-        fs::rename(&tmp, &self.path)?;
+        if let Err(error) = fs::rename(&tmp, &self.path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error.into());
+        }
+        // The destination has changed even if syncing the directory fails.
+        self.last = Some(hash(&bytes));
         #[cfg(unix)]
         File::open(&self.dir)?.sync_all()?;
-        self.last = Some(hash(&bytes));
         Ok(())
     }
 }

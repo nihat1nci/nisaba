@@ -4,7 +4,7 @@ Use `context` to prepare a read-only packet from snippets you already have permi
 
 ## Automatic selection and planning in the Codex source adapter
 
-For reviews without path hints, use [local Rust discovery](repo.md#automatic-rust-discovery-for-pathless-reviews). The host can return the local review plan and any matching file paths, symbols and one-based line numbers when the model requests the workspace overview. Source text stays local until the model requests an authorized read.
+For reviews without path hints, use [local Rust discovery](repo.md#automatic-rust-discovery-for-pathless-reviews). Strong matches add numbered definitions, calls and references to the local plan in the workspace overview. The [Codex host](../integrations/codex/README.md#local-rust-discovery) serves matching items through `read_symbol` first. Manual ranges require a search hit for an additional dependency. The reader skips previously sent lines within the turn. Low confidence keeps the plan alone and the standard reader. Discovery and read tracking run locally.
 
 For explicitly supplied snippets, the [source adapter](../integrations/codex/nisaba_client.py) uses `prepare_turn` to select context and verify the local receipt before starting Codex. The context task always uses `inspect`. Omit `mode` for automatic selection or use `full` to keep every snippet. Only Python or Rust files the host marked optional may be dropped.
 

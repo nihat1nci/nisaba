@@ -141,6 +141,179 @@ fn coverage_warning_tracks_exclusions_even_on_cache_hits() {
     assert!(!redacted.to_string().contains("private_marker"));
 }
 #[test]
+fn skipped_files_are_counted_by_reason_without_paths() {
+    let w = Workspace::new();
+    w.put("ledger.py", "def ledger(): pass");
+    w.put("site.ts", "export const home = 'https://example.test/';");
+    w.put("auth.py", "pass");
+    w.put(".gitignore", "local.py\n");
+    w.put("local.py", "pass");
+    w.put("long.rs", vec![b'x'; 262145]);
+    w.put("raw.rs", b"\x7fELF\0");
+    w.put("config.js", "const api_key = 'private_marker';");
+    w.put("one.go", "package one");
+    fs::hard_link(w.0.join("one.go"), w.0.join("two.go")).unwrap();
+    w.put("photo.png", "not a source file");
+    // One dependency folder, one ignored folder and one nested repository.
+    w.put("node_modules/lib.js", "x");
+    w.put("tmp/local.py/a.py", "x");
+    w.put("sub/.git/HEAD", "x");
+    let c = w.core();
+    for _ in 0..2 {
+        let r = scan(&c);
+        assert_eq!(r["indexed"], 2, "{r}");
+        assert_eq!(
+            r["skipped"],
+            json!({"name":1,"ignored":1,"linked":2,"oversized":1,"not_text":1,"sensitive":1,"folders":3})
+        );
+        assert!(r["coverage_warning"].is_string());
+        for hidden in [
+            "auth",
+            "local",
+            "long",
+            "raw",
+            "config",
+            "private_marker",
+            "photo",
+        ] {
+            assert!(!r.to_string().contains(hidden), "{hidden}: {r}");
+        }
+    }
+}
+#[test]
+fn related_files_define_what_the_matches_call() {
+    let w = Workspace::new();
+    w.put("src/links.py", "def open_link(clock, rules, index):\n    index.get(1)\n    helper()\n    return clock.now() < rules.add_months(3)\n\ndef helper(): pass");
+    w.put("src/clock.py", "def now():\n    return 0");
+    w.put("src/timer.py", "def now():\n    return 1");
+    w.put(
+        "src/month_rules.py",
+        "\"\"\"Months.\"\"\"\ndef add_months(n): pass",
+    );
+    // Short, ambiguous, local, test-only and withheld definitions are not evidence.
+    w.put("src/store.py", "def get(key): pass");
+    w.put("src/unused.py", "def helper(): pass");
+    w.put("tests/test_rules.py", "def add_months(n): pass");
+    let c = w.core();
+    let request = json!({"op":"scan","query":"open link"});
+    let first = ask(&c, request.clone()).unwrap();
+    assert_eq!(
+        first["related"],
+        json!([
+            {"path":"src/clock.py","symbol":"now","line":1,"from":"src/links.py"},
+            {"path":"src/month_rules.py","symbol":"add_months","line":2,"from":"src/links.py"}
+        ])
+    );
+    assert_eq!(
+        ask(&c, request.clone()).unwrap()["related"],
+        first["related"]
+    );
+    w.put("src/clock.py", "def now():\n    api_key = 'private_marker'");
+    let withheld = ask(&c, request).unwrap();
+    assert_eq!(withheld["related"].as_array().unwrap().len(), 1);
+    assert!(!withheld.to_string().contains("clock.py"));
+    // No match means no neighbours either.
+    assert_eq!(
+        ask(&c, json!({"op":"scan","query":"xylophone"})).unwrap()["related"],
+        json!([])
+    );
+}
+#[test]
+fn plural_and_camel_case_names_match_the_query() {
+    let w = Workspace::new();
+    w.put("src/webhooks.js", "function retryDelay(attempt) {}");
+    w.put("src/address.py", "def class_name(): pass");
+    w.put("src/other.ts", "export function readFile() {}");
+    let c = w.core();
+    let top = |query: &str| {
+        let r = ask(&c, json!({"op":"scan","query":query,"limit":1})).unwrap();
+        (
+            r["files"][0]["path"].as_str().unwrap().to_owned(),
+            r["files"][0]["context"]["score"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(top("webhook retry"), ("src/webhooks.js".into(), 3));
+    assert_eq!(top("retryDelay").0, "src/webhooks.js");
+    assert_eq!(top("addresses").1, 0);
+    assert_eq!(top("address"), ("src/address.py".into(), 1));
+    assert_eq!(top("readfile").0, "src/other.ts");
+}
+#[test]
+fn framework_route_folders_are_indexed() {
+    let w = Workspace::new();
+    for path in [
+        "app/[slug]/page.tsx",
+        "app/(shop)/cart.tsx",
+        "routes/order.$id.tsx",
+        "src/+page.svelte",
+    ] {
+        w.put(path, "export function ledger() {}");
+    }
+    let r = scan(&w.core());
+    assert_eq!(r["indexed"], 4, "{r}");
+    assert_eq!(r["skipped"]["folders"], 0);
+    assert!(r["coverage_warning"].is_null());
+}
+#[test]
+fn web_sources_rank_by_the_names_they_introduce() {
+    let w = Workspace::new();
+    w.put(
+        "sections/main.liquid",
+        "<div class=\"page\">\n  {%- render 'price-badge', product: product -%}\n</div>",
+    );
+    w.put(
+        "snippets/price-badge.liquid",
+        "<span id=\"PriceBadge\">{{ price }}</span>",
+    );
+    w.put(
+        "assets/base.css",
+        "body { margin: 0 }\n.price-badge { color: red }",
+    );
+    w.put("assets/vars.scss", "--badge-color: red;");
+    w.put("index.html", "<main id='badge'></main>");
+    w.put("lib/cart.php", "<?php\nfunction price_total() {}");
+    w.put("lib/UNRELATED.RB", "def close; end");
+    let c = w.core();
+    let r = ask(&c, json!({"op":"scan","query":"price badge"})).unwrap();
+    assert_eq!(r["indexed"], 7, "{r}");
+    let file = |path: &str| {
+        r["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+            .unwrap()["context"]
+            .clone()
+    };
+    assert_eq!(r["files"][0]["path"], "snippets/price-badge.liquid");
+    assert_eq!(file("sections/main.liquid")["line"], 2);
+    assert_eq!(file("assets/base.css")["line"], 2);
+    assert_eq!(file("assets/vars.scss")["line"], 1);
+    assert_eq!(file("index.html")["line"], 1);
+    assert_eq!(file("lib/cart.php")["line"], 2);
+    assert_eq!(file("lib/UNRELATED.RB")["score"], 0);
+}
+#[test]
+fn candidate_file_limit_is_exact() {
+    let w = Workspace::new();
+    for i in 0..1024 {
+        w.put(&format!("{i}.css"), "a{}");
+    }
+    // Creating the files is slow on some disks. Only the scan itself is timed.
+    let c = w.core();
+    let r = scan(&c);
+    assert_eq!(r["indexed"], 1024);
+    assert_eq!(scan(&c)["cache"]["hits"], 1024);
+    // A file that is not indexed does not use up the limit.
+    w.put("raw.css", b"\0");
+    assert_eq!(scan(&c)["skipped"]["not_text"], 1);
+    w.put("one-more.css", "a{}");
+    assert_eq!(
+        ask(&c, json!({"op":"scan","query":"ledger"})),
+        Err(Error::Limit)
+    );
+}
+#[test]
 fn rust_definitions_outrank_imports_and_repeated_uses() {
     let w = Workspace::new();
     w.put(
@@ -323,4 +496,6 @@ fn junction_swap_cannot_reuse_previous_evidence() {
     fs::remove_dir(&link).unwrap();
     assert_eq!(r["indexed"], 0);
     assert_eq!(r["cache"]["hits"], 0);
+    // The junction and the hidden original.
+    assert_eq!(r["skipped"]["folders"], 2);
 }

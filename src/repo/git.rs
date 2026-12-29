@@ -239,7 +239,7 @@ pub(super) fn inspect(
         .chain(snap.sources.keys())
         .filter(|p| snap.sources.contains_key(*p) || snap.deleted_allowed(p))
         .collect::<BTreeSet<_>>();
-    require(paths.len() <= 512, Error::Limit)?;
+    require(paths.len() <= MAX_FILES, Error::Limit)?;
     let ids = paths
         .iter()
         .flat_map(|p| [index.get(*p), head.get(*p)])
@@ -265,7 +265,7 @@ pub(super) fn inspect(
                     skip = true;
                     break;
                 };
-                if s.len() > 256 * 1024 || s.contains('\0') || review::sensitive(s) {
+                if s.len() > 256 * 1024 || s.contains('\0') || review::holds_secret(s) {
                     skip = true;
                     break;
                 }

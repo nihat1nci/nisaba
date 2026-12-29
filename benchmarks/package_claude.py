@@ -1,4 +1,4 @@
-"""Build the shared Windows runtime and all three project adapters."""
+"""Build the shared Windows runtime, project adapters and optional review clients."""
 from pathlib import Path
 import re
 import sys
@@ -28,7 +28,13 @@ def payload(exe, runtime, stage):
     adapters += ["integrations/claude/" + name for name in CLAUDE]
     adapters += ["integrations/codex/" + name for name in FILES]
     adapters += ["integrations/gemini/" + name for name in GEMINI]
-    adapters += ["docs/maestro.md", "docs/rust-core.md"]
+    adapters += [
+        "integrations/antigravity/README.md", "integrations/antigravity/nisaba-v2/plugin.json",
+        "integrations/antigravity/nisaba-v2/skills/nisaba-maestro/SKILL.md",
+        "integrations/cross-review/README.md", "integrations/cross-review/cross_review.py",
+        "integrations/routing/routed_review.py", "models.example.toml", "docs/routing.md",
+        "docs/maestro.md", "docs/rust-core.md",
+    ]
     for name in adapters + ["README.txt"]:
         source = ROOT / ("integrations/README.windows.txt" if name == "README.txt" else name)
         data = checked(source).replace(b"\r\n", b"\n")

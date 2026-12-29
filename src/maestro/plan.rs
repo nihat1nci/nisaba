@@ -125,7 +125,17 @@ pub(crate) fn load(id: &str) -> Result<&'static [&'static str]> {
         _ => Err(Error::Denied),
     }
 }
-fn label(s: &str) -> bool {
+// Route syntax belongs only in paths. Keep job, revision and model labels strict.
+fn path_part(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && (s.as_bytes()[0].is_ascii_alphanumeric() || b"[($".contains(&s.as_bytes()[0]))
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-[]()$".contains(&b))
+        && !s.ends_with('.')
+        && !crate::device_name(s)
+}
+
+pub(super) fn label(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && s.bytes()
@@ -180,9 +190,7 @@ impl Task {
                 path.len() <= 160
                     && !crate::review::sensitive(path)
                     && path.split('/').count() <= 9
-                    && path.split('/').all(|part| {
-                        label(part) && !part.ends_with('.') && !crate::device_name(part)
-                    })
+                    && path.split('/').all(path_part)
                     && seen.insert(path.to_ascii_lowercase()),
                 Error::Denied,
             )?;

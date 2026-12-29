@@ -33,6 +33,7 @@ The verifier depends on both reviews. The default simulator runs the five roles 
 | A review you can explain | [Maestro](docs/maestro.md) shows the steps, dependencies, budgets and the reason a step stopped. Save a checkpoint to resume a simulation. |
 | A starting point in a large project | [Repository search](docs/repo.md) ranks declarations, identifies likely tests and reuses checked results within a connection. |
 | A smaller, traceable input | [Context selection](docs/context.md) keeps required snippets, folds repeated logs and records omitted paths, ranges and reasons. |
+| The right model for each step | [Routing](docs/routing.md) recommends a model and effort from recorded trials. A cheaper model must first match the strong one. Source preview. |
 | Continuity between sessions | [Local memory](docs/memory.md) recalls approved notes and searches transcripts you explicitly supply. Choose whether clients share a project namespace. |
 | A way to reuse a good decision | [Skill review](docs/learning.md) previews a proposed change, lets you approve the exact version and supports rollback. |
 
@@ -132,6 +133,8 @@ Want to interrupt the run and come back to it? The [checkpoint walkthrough](docs
 | [Codex CLI](integrations/codex/README.md) 0.180.0-alpha.5 | Project skill or native plugin | Discovery and eight tool calls through App Server in both modes |
 | [Claude Code](integrations/claude/README.md) 2.1.358 | Project skill or plugin | Plugin inventory and pending, rejected and connected MCP states |
 | [Gemini CLI](integrations/gemini/README.md) 0.74.1 | Project skill or optional extension | Discovery, workspace trust and MCP connection with Node 24.24.0 |
+
+**From source only:** connect [Antigravity CLI](integrations/antigravity/README.md), or have Claude Code and Antigravity CLI [review the same files](integrations/cross-review/README.md) and keep only findings that quote a real source line. Neither is part of the RC2 kit.
 
 For Claude and Gemini the eight tool calls ran through a separate local stdio client using the generated configuration. Optional plugins and extensions require their own host installation. The checks used isolated profiles on one Windows machine. In a live model test, Codex called `nisaba_plan` and returned the same job ID, binding and five roles as the local core. Live Claude and Gemini conversations, cloud sessions, Linux and macOS remain unverified.
 
