@@ -39,11 +39,11 @@ The verifier depends on both reviews. The default simulator runs the five roles 
 
 ## Quick start
 
-**[v2.0.0-rc.2 pre-release](https://github.com/nihat1nci/nisaba-go/releases/tag/v2.0.0-rc.2)** · [Download the Windows x64 ZIP](https://github.com/nihat1nci/nisaba-go/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip) · [SHA-256 checksum](https://github.com/nihat1nci/nisaba-go/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip.sha256)
+**[v2.0.0-rc.2 pre-release](https://github.com/nihat1nci/nisaba/releases/tag/v2.0.0-rc.2)** · [Download the Windows x64 ZIP](https://github.com/nihat1nci/nisaba/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip) · [SHA-256 checksum](https://github.com/nihat1nci/nisaba/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip.sha256)
 
 Start with Windows 11 x64, 64-bit Windows PowerShell 5.1 or PowerShell 7.4+ and one supported CLI. The Windows kit includes its own Python interpreter and Rust module. Keep the client closed during setup.
 
-### Connect from a trusted nisaba-go checkout
+### Connect from a trusted nisaba checkout
 
 **No personal certificate or separate Python installation is needed.** Verify the checkout through a trusted channel first. Close your client, open PowerShell at the repository root and choose an existing project. Use `codex`, `claude` or `gemini`.
 
@@ -69,7 +69,7 @@ If you already use a project skill, review removal and reinstall before switchin
 
 ### 1. Verify and extract the kit
 
-From a **nisaba-go** checkout, follow the [verified Windows extraction steps](windows/README.md) or open the `windows` directory. If you already have the signed kit, use the folder containing its ZIP. A GitHub source download may contain the kit as a second ZIP. Run the installer from the extracted **kit** root.
+From a **nisaba** checkout, follow the [verified Windows extraction steps](windows/README.md) or open the `windows` directory. If you already have the signed kit, use the folder containing its ZIP. A GitHub source download may contain the kit as a second ZIP. Run the installer from the extracted **kit** root.
 
 ```powershell
 Get-FileHash .\Nisaba-v2.0.0-rc.2-windows-x64.zip -Algorithm SHA256

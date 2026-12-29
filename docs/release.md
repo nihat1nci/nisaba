@@ -1,6 +1,6 @@
 # Windows release candidate
 
-**Kit 2.0.0-rc.2** targets Windows 11 x64. The [v2.0.0-rc.2 pre-release](https://github.com/nihat1nci/nisaba-go/releases/tag/v2.0.0-rc.2) includes the Windows ZIP and its SHA-256 checksum. The existing Rust crates, host plugins and protocol client retain their independent 0.1.0 metadata. Each kit has a distinct installation directory. See the [client matrix and quick start](../README.md) and [security limits](../SECURITY.md).
+**Kit 2.0.0-rc.2** targets Windows 11 x64. The [v2.0.0-rc.2 pre-release](https://github.com/nihat1nci/nisaba/releases/tag/v2.0.0-rc.2) includes the Windows ZIP and its SHA-256 checksum. The existing Rust crates, host plugins and protocol client retain their independent 0.1.0 metadata. Each kit has a distinct installation directory. See the [client matrix and quick start](../README.md) and [security limits](../SECURITY.md).
 
 ## What carries over
 

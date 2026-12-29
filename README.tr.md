@@ -23,13 +23,13 @@ Bir iade hatasını araştırıyorsun. Elinde bir işlev, iki test ve 1.900 sat�
 
 ## Kurulum
 
-**[v2.0.0-rc.2 ön sürümü](https://github.com/nihat1nci/nisaba-go/releases/tag/v2.0.0-rc.2)** · [Windows x64 ZIP paketini indir](https://github.com/nihat1nci/nisaba-go/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip) · [SHA-256 dosyası](https://github.com/nihat1nci/nisaba-go/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip.sha256)
+**[v2.0.0-rc.2 ön sürümü](https://github.com/nihat1nci/nisaba/releases/tag/v2.0.0-rc.2)** · [Windows x64 ZIP paketini indir](https://github.com/nihat1nci/nisaba/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip) · [SHA-256 dosyası](https://github.com/nihat1nci/nisaba/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip.sha256)
 
 Windows 11 x64, 64 bit Windows PowerShell 5.1 veya PowerShell 7.4+ ve seçtiğin istemci gerekli. Python ve Rust çalışma bileşenleri pakette.
 
 ### GitHub kopyasından hızlı kurulum
 
-**Kişisel sertifika veya ayrı bir Python kurulumu gerekmiyor.** Önce `nisaba-go` kopyasının kaynağını doğrula. İstemciyi kapatıp depo kökünde PowerShell aç. Var olan bir proje seç. İstemci adı `codex`, `claude` veya `gemini` olabilir.
+**Kişisel sertifika veya ayrı bir Python kurulumu gerekmiyor.** Önce `nisaba` kopyasının kaynağını doğrula. İstemciyi kapatıp depo kökünde PowerShell aç. Var olan bir proje seç. İstemci adı `codex`, `claude` veya `gemini` olabilir.
 
 ```powershell
 $client = 'codex'
@@ -53,7 +53,7 @@ Mevcut proje becerisinden eklentiye geçmeden önce kaldırma ve yeniden kurulum
 
 ### Yalnızca ZIP aldıysan
 
-1. `nisaba-go` kopyasındaki [windows dizinini](windows/README.md) veya sana verilen ZIP’in bulunduğu klasörü aç. `Get-FileHash .\Nisaba-v2.0.0-rc.2-windows-x64.zip -Algorithm SHA256` sonucunu ayrı bir güvenilir kaynaktan aldığın özetle karşılaştır. Eşleşmiyorsa dur.
+1. `nisaba` kopyasındaki [windows dizinini](windows/README.md) veya sana verilen ZIP’in bulunduğu klasörü aç. `Get-FileHash .\Nisaba-v2.0.0-rc.2-windows-x64.zip -Algorithm SHA256` sonucunu ayrı bir güvenilir kaynaktan aldığın özetle karşılaştır. Eşleşmiyorsa dur.
 2. Windows ZIP’ini proje dışında yeni ve boş bir klasöre çıkar. İstemciyi kapat. PowerShell’i çıkardığın paketin kökünde aç. Yerel imza Windows’ta genel yayıncı güveni sağlamaz. Güvenlik ayarlarını değiştirme.
 3. Proje yolunu mevcut bir klasörle değiştir. İstemci için `codex`, `claude` veya `gemini` seç.
 

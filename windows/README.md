@@ -1,12 +1,12 @@
 # Windows x64 · v2.0.0-rc.2
 
-[Release notes](https://github.com/nihat1nci/nisaba-go/releases/tag/v2.0.0-rc.2) · [Windows x64 ZIP](https://github.com/nihat1nci/nisaba-go/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip) · [SHA-256 checksum](https://github.com/nihat1nci/nisaba-go/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip.sha256)
+[Release notes](https://github.com/nihat1nci/nisaba/releases/tag/v2.0.0-rc.2) · [Windows x64 ZIP](https://github.com/nihat1nci/nisaba/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip) · [SHA-256 checksum](https://github.com/nihat1nci/nisaba/releases/download/v2.0.0-rc.2/Nisaba-v2.0.0-rc.2-windows-x64.zip.sha256)
 
 The [Windows kit](Nisaba-v2.0.0-rc.2-windows-x64.zip) includes the runtime, three project adapters, installation and removal commands, licenses and the software bill of materials. The files at the top of the repository are for building Nisaba. Run the installer from the **extracted Windows kit**.
 
 ## Connect from a trusted Git checkout
 
-Close the client and run this command in the **repository root** with your project path. It verifies and extracts the bundled ZIP, asks for approval and checks the connection. No personal certificate is required. These flags allow memory reads and repository scanning. See the [multi-client instructions](../README.md#connect-from-a-trusted-nisaba-go-checkout) before using Codex and Gemini together.
+Close the client and run this command in the **repository root** with your project path. It verifies and extracts the bundled ZIP, asks for approval and checks the connection. No personal certificate is required. These flags allow memory reads and repository scanning. See the [multi-client instructions](../README.md#connect-from-a-trusted-nisaba-checkout) before using Codex and Gemini together.
 
 ```powershell
 .\Connect-Nisaba.ps1 -Client codex -Workspace 'D:\Work\Example' -Memory -Repository

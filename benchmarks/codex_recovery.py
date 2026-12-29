@@ -13,7 +13,8 @@ sys.path.insert(0, str(here.parent))
 sys.path.insert(0, str(here.parents[1] / "integrations/codex"))
 from codex import Host, env_for
 from context_cases import sample
-from nisaba_client import (FunctionReader, NisabaClient, SymbolWorkspace, codex_route, model_plan,
+from nisaba_client import (DiscoveryCosts, FunctionReader, NisabaClient, SymbolWorkspace,
+                           WorkspaceSearch, codex_route, discovery_route, model_plan,
                            prepare_discovery, prepare_plan, prepare_turn)
 
 
@@ -211,6 +212,173 @@ def check_symbol_workspace(locations, source):
     blocked(op="dependency", ranges=[extra])
 
 
+def check_discovery_route():
+    item = dict(path="api.rs", symbol="pay", first=1, last=160,
+                line=1, kind="definition", owner="pay")
+    ref = dict(item, path="rpc.rs", kind="reference", owner="tools")
+    caller = dict(item, path="orders.rs", kind="call", owner="checkout")
+    helper = dict(path="util.rs", symbol="limit", first=1, last=1, line=1, for_ids=[2])
+
+    def check(sites, mode, reason, lines, related=(), **kw):
+        route = discovery_route(sites, related, **kw)
+        assert (route["mode"], route["reason"], route["lines"]) == (mode, reason, lines), route
+        if mode == "full":
+            assert route["full_tokens"] < route["maestro_tokens"], route
+        return route
+
+    check([ref], "maestro", "weak", 160)
+    check([item, dict(caller, path="api.rs", first=20, line=20)], "full", "saving", 160)
+    check([item, ref], "maestro", "cost", 321, [helper])
+    check([item, caller, dict(item, path="other.rs")], "maestro", "cost", 480)
+    check([item, dict(caller, owner="pay")], "maestro", "cost", 320)
+    check([item, caller], "full", "saving", 320)
+    cheap = check([item, caller], "maestro", "cost", 320, history_tokens=1)
+    assert cheap["full_tokens"] >= cheap["maestro_tokens"]
+    tied = check([item, caller], "maestro", "cost", 320, history_tokens=3 * cheap["packet_tokens"])
+    assert tied["full_tokens"] == tied["maestro_tokens"]
+    check([item, caller], "full", "saving", 320, history_tokens=3 * cheap["packet_tokens"] + 1)
+    check([item, caller], "maestro", "budget", 320, available_tokens=1)
+    check([item, ref, caller], "maestro", "budget", 481, [helper])
+    check_discovery_costs(item, caller, ref)
+
+
+def check_discovery_costs(item, caller, ref):
+    sites = [item, caller]
+    costs = DiscoveryCosts()
+    bucket = discovery_route(sites)["bucket"]
+    maestro = dict(input_tokens=100, output_tokens=20, cached_input_tokens=0)
+    full = dict(input_tokens=90, output_tokens=20, cached_input_tokens=85)
+    for _ in range(3):
+        costs.record(bucket, "maestro", maestro, passed=True)
+        assert discovery_route(sites, costs=costs)["mode"] == "maestro"
+        costs.record(bucket, "full", full, passed=True)
+
+    # Cached tokens already count towards input. The learned saving is 120 - 110.
+    saved = costs.dump()
+    restored = DiscoveryCosts.load(saved)
+    route = discovery_route(sites, costs=restored)
+    assert (route["mode"], route["maestro_tokens"], route["full_tokens"]) == ("full", 120, 110)
+    assert discovery_route(sites, costs=DiscoveryCosts())["mode"] == "maestro"
+    assert discovery_route([ref], costs=restored)["mode"] == "maestro"
+    assert discovery_route(sites, costs=restored, available_tokens=1)["mode"] == "maestro"
+    restored.record(bucket, "full", full, passed=False)
+    assert discovery_route(sites, costs=restored)["mode"] == "maestro"
+    assert costs.dump() == saved
+    for output, expected in ((56, "full"), (59, "maestro"), (60, "maestro"), (64, "maestro")):
+        profile = DiscoveryCosts.load(saved)
+        profile.record(bucket, "full", dict(full, output_tokens=output), passed=True)
+        assert discovery_route(sites, costs=profile)["mode"] == expected
+    for _ in range(128):
+        profile.record(bucket, "full", full, passed=True)
+    assert discovery_route(sites, costs=profile)["reason"] == "insufficient"
+
+    for bad in (dict(full, input_tokens=True), dict(full, cached_input_tokens=91),
+                dict(full, output_tokens=-1)):
+        try:
+            costs.record(bucket, "full", bad, passed=True)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid token usage accepted")
+    assert costs.dump() == saved
+    try:
+        DiscoveryCosts.load("[]")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Invalid cost profile accepted")
+
+
+def check_workspace_reuse():
+    tree = {"api.rs": "fn pay() {}\n// pay now\n// pay later\n",
+            "rpc.rs": 'fn tools() { register("pay"); limit(); }\n',
+            "util.rs": "fn limit() {}\n"}
+    search = WorkspaceSearch(tree).search
+    args = dict(op="search", terms=["pay"], paths=["api.rs"])
+    assert "api.rs:1,2: pay" in search(args, seen={("api.rs", 3)})
+    assert "api.rs:" not in search(args, seen={("api.rs", 3)})
+    assert "api.rs:2: now" in search(dict(args, terms=["now"]))
+    assert "api.rs:" not in search(dict(args, terms=["NOW"]))
+    reader = WorkspaceSearch(tree)
+    query = dict(args, op="overview")
+    try:
+        reader.overview(dict(query, paths=["../api.rs"]), "catalog")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Overview accepted an unauthorized path")
+    first = reader.overview(query, "catalog", seen={("api.rs", 3)})
+    assert first.startswith("catalog\n") and "api.rs:1: fn pay()" in first and "later" not in first
+    again = reader.overview(query, "catalog", seen={("api.rs", 3)})
+    assert "catalog" not in again and "api.rs:" not in again
+    many = WorkspaceSearch({"api.rs": "pay\n" * 91})
+    assert "[hit limit" in many.search(args)
+    assert many.search(args) == "api.rs:91: pay"
+    assert "no unread" in many.search(args)
+
+    item = dict(path="api.rs", symbol="pay", first=1, last=1,
+                line=1, kind="definition", owner="pay")
+    ref = dict(item, path="rpc.rs", kind="reference", owner="tools")
+    helper = dict(path="util.rs", symbol="limit", first=1, last=1, line=1, for_ids=[2])
+    ws = SymbolWorkspace([item, ref], tree, related=[helper])
+    first = ws.overview()
+    assert "fn pay" in first and "fn tools" in first and "fn limit" in first
+    again = ws.overview()
+    assert "rpc.rs" not in again and "=== " not in again
+    assert "=== " not in ws.dispatch(dict(op="read_symbol", ids=[2]))
+    assert "=== " not in ws.dispatch(dict(op="read_symbol"))
+
+
+def check_field_overview():
+    tree = {
+        "report.rs": "pub struct Shipment {\n    pub tracking_id: String,\n"
+                     "    pub destination: Address,\n    pub status: DeliveryStatus,\n}\n",
+        "types.rs": "pub enum DeliveryStatus {\n    Pending,\n    Delivered,\n}\n"
+                    "pub struct Address {\n    pub city: String,\n}\n",
+        "send.rs": "fn dispatch_order() {}\n",
+    }
+    tree["other.rs"] = tree["report.rs"].replace("Shipment", "Unapproved")
+    options = dict(field_query="Report tracking_id, destination and status for each shipment.",
+                   field_paths=("report.rs", "types.rs", "send.rs"))
+    audit = dict(route={"reason": "weak"}, query=options["field_query"],
+                 scan={"files": [{"path": p} for p in options["field_paths"]]})
+    assert WorkspaceSearch.field_options({"route": {"reason": "cost"}}) == {}
+    reader = WorkspaceSearch(tree, **WorkspaceSearch.field_options(audit))
+    args = dict(op="overview", terms=["dispatch"])
+    seen = set()
+    first = reader.overview(args, "catalog", seen=seen)
+    assert "=== report.rs 1-5/" in first and "pub struct Shipment" in first
+    assert "pub enum DeliveryStatus" in first and "pub struct Address" in first
+    assert "Unapproved" not in first and "send.rs:1: dispatch" in first and "dispatch_order" not in first
+    assert seen == {(path, i) for path in ("report.rs", "types.rs")
+                    for i in range(1, len(tree[path].splitlines()) + 1)}
+    assert "=== " not in reader.overview(args, "catalog", seen=seen)
+    assert "no unread" in reader.search(dict(op="search", terms=["city"]), seen=seen)
+
+    weak = WorkspaceSearch(tree, **dict(options, field_query="Report tracking_id and status."))
+    assert "=== " not in weak.overview(args, "catalog", seen=set())
+    scoped = WorkspaceSearch(tree, **options)
+    report = scoped.overview(dict(args, paths=["report.rs"]), "catalog", seen=set())
+    assert "pub struct Shipment" in report and "types.rs" not in report
+    scoped = WorkspaceSearch(tree, **options)
+    narrow = scoped.overview(dict(args, paths=["send.rs"]), "catalog", seen=set())
+    assert "fn dispatch_order()" in narrow and "=== " not in narrow
+    plain = WorkspaceSearch(tree).overview(args, "catalog", seen=set())
+    assert "fn dispatch_order()" in plain and "=== " not in plain
+
+    # The first packet must stay bounded even when several records share fields.
+    many = {"data.rs": "".join(tree["report.rs"].replace("Shipment", f"Item{i}") for i in range(10))}
+    batch = WorkspaceSearch(many, **dict(options, field_paths=["data.rs"]))
+    seen = set()
+    try:
+        batch.overview(dict(args, terms=[]), "catalog", seen=seen)
+    except ValueError:
+        assert not seen
+    else:
+        raise AssertionError("Invalid search committed field blocks")
+    result = batch.overview({"op": "overview"}, "catalog", seen=seen)
+    assert result.count("pub struct Item") == 6 and len(seen) == 30
+
+
 def check_search_previews():
     sites = [dict(path="api.rs", symbol="pay", first=1, last=1,
                   line=1, kind="definition", owner="pay")]
@@ -248,7 +416,7 @@ def check_bundle(exe, root, task):
             "clock.rs": "fn read_time() -> u32 {\n    42\n}\nfn unused() {}\n"}
     for path, text in tree.items():
         (root / path).write_text(text, encoding="utf8")
-    preview, _, audit = prepare_discovery(exe, root, task, "submit_order")
+    preview, _, audit = prepare_discovery(exe, root, task, "submit_order", strategy="auto")
     assert "42" not in preview and "read_time" not in preview
     sites = json.loads(preview)["locations"]
     deps = audit["scan"]["related"]
@@ -264,7 +432,7 @@ def check_bundle(exe, root, task):
             continue
         raise AssertionError("Invalid dependency accepted")
     (root / "clock.rs").write_text("fn read_time() { let password = \"secret\"; }", encoding="utf8")
-    _, _, audit = prepare_discovery(exe, root, task, "submit_order")
+    _, _, audit = prepare_discovery(exe, root, task, "submit_order", strategy="auto")
     assert not audit["scan"]["related"]
 
 
@@ -300,23 +468,42 @@ def check_local_discovery(exe, root):
     plain = {"maestro_plan": model_plan(plan)}
 
     def check(query, **kw):
-        raw, opts, audit = prepare_discovery(exe, root, task, query, **kw)
+        raw, opts, audit = prepare_discovery(exe, root, task, query, strategy="auto", **kw)
         check_server(opts, False)
         assert opts == expected and {"excerpts", "locations"}.isdisjoint(audit["scan"])
         return json.loads(raw), audit
 
-    assert check("balance")[0] == plain
+    empty, audit = check("balance")
+    assert empty == plain and audit["route"]["mode"] == "maestro"
+    assert not audit["candidates"] and not audit["scan"]["related"]
     source = "// note\r\n" * 9 + "pub fn close_ledger() { settle(); } // private note\r\n" + "// ok\r\n" * 18
     (root / "entry.rs").write_bytes(source.encode())
     (root / "leak.rs").write_text('fn close_ledger() { let password = "sample"; }', encoding="utf8")
     (root / "tests").mkdir()
     (root / "tests/check.rs").write_text("fn close_ledger() {}", encoding="utf8")
+    raw, opts, audit = prepare_discovery(exe, root, task, "close_ledger")
+    assert json.loads(raw) == plain and opts == expected
+    assert audit["route"]["mode"] == "maestro" and audit["route"]["reason"] == "default"
+    assert not audit["candidates"] and not audit["scan"]["related"]
     packet, audit = check("close_ledger")
     assert audit["candidates"] == ["entry.rs"] and audit["scan"]["coverage_warning"]
+    route = audit["route"]
+    assert (route["mode"], route["reason"], route["lines"]) == ("full", "saving", 1)
     # Exact packet shape excludes signatures, bodies, comments and other scan metadata.
     definition = dict(path="entry.rs", symbol="close_ledger", line=10, kind="definition",
                       first=10, last=10, owner="close_ledger")
     assert packet == {**plain, "locations": [definition]}
+    # Passing the profile changes the decision without exposing history in the packet.
+    costs = DiscoveryCosts()
+    fallback, learned = check("close_ledger", costs=costs)
+    assert fallback == plain and learned["route"]["reason"] == "insufficient"
+    for _ in range(3):
+        for mode, tokens in (("maestro", 1300), ("full", 900)):
+            costs.record(route["bucket"], mode, dict(input_tokens=tokens, output_tokens=100), passed=True)
+    measured, learned = check("close_ledger", costs=costs)
+    assert measured == packet and learned["route"]["full_tokens"] == 1000
+    fallback, audit = check("close_ledger", history_tokens=1)
+    assert fallback == plain and audit["route"]["reason"] == "cost"
     assert check("ledger")[0] == plain  # one weak match
     for name in ("one", "two", "three"):
         (root / (name + ".rs")).write_text("fn close_ledger() {}", encoding="utf8")
@@ -337,7 +524,8 @@ def check_local_discovery(exe, root):
 
     for change in (dict(paths=["entry.rs"]), dict(intent="publish")):
         try:
-            prepare_discovery(exe, root, dict(task, **change), "close_ledger")
+            prepare_discovery(exe, root, dict(task, **change), "close_ledger",
+                              strategy="auto")
         except ValueError:
             continue
         raise AssertionError("Discovery accepted an explicit or privileged scope")
@@ -417,6 +605,9 @@ if __name__ == "__main__":
         cut_once(sys.argv[2], Path(sys.argv[3]))
     else:
         negative_checks()
+        check_discovery_route()
+        check_workspace_reuse()
+        check_field_overview()
         check_search_previews()
         with TemporaryDirectory() as tmp:
             exercise(Path(sys.argv[1]).resolve(strict=True), sys.argv[2], Path(tmp))

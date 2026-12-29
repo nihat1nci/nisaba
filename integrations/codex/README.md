@@ -22,19 +22,66 @@ $request = '{"task":{"id":"demo","revision":"r1","intent":"review","paths":[]},"
 $request | python -I -B -X utf8 .\integrations\codex\nisaba_client.py --binary $binary --workspace . --discover
 ```
 
-Use `--discover` for local preview only. For an interactive session, the host calls `packet, options, audit = prepare_discovery(binary, workspace, task, objective)` before starting the model. Use the returned Codex options and keep the scan audit local. Check `audit["scan"]["coverage_warning"]` before drawing conclusions.
+For an interactive review, call `packet, options, audit = prepare_discovery(binary, workspace, task, objective)`. The default `strategy="maestro"` prepares a local plan without scanning the repository and has no measurement bucket. Use `strategy="auto"` for [cost-based reader selection](../../docs/repo.md#automatic-rust-discovery-for-pathless-reviews). The `--discover` preview always uses the cold-start estimate. Only the Python host can supply `costs` or override `history_tokens`.
 
-1. Send the original objective without source text or file hints. If the decoded packet has no `locations`, keep the standard workspace reader and the local Maestro checklist.
-2. For strong matches, create `ws = SymbolWorkspace(locations, tree, related=audit["scan"]["related"])` from `nisaba_client`. Supply the trusted locations and an immutable mapping of approved relative paths to source text from the same snapshot. Expose `ws.tool` as the single read-only workspace tool, `read_symbol`.
-3. Handle `op=overview` in the host. Call `ws.overview()` alongside the usual file catalog and local `maestro_plan`. This first response sends the matching functions or declarations and their direct dependencies in one packet. Route other operations to `ws.dispatch(args)` and report `ValueError` as a tool error.
+Use the returned Codex options and send the original objective without source or file hints. Keep the audit local. Check `audit["scan"].get("coverage_warning")` and choose the reader by `audit["route"]["mode"]`. Both readers use an immutable mapping `tree` of approved relative paths to source text for one turn.
 
-- To retrieve any remaining items, use `{"op":"read_symbol","ids":[1,2]}`. IDs start at one. Omit `ids` for all matches. Lines already returned by the overview or another read are skipped.
+- In `maestro` mode the packet contains only `maestro_plan`. Candidates and `related` are empty. Keep the host’s standard reader for range reads.
+- In `full` mode take `locations` from the decoded packet and create `ws = SymbolWorkspace(locations, tree, related=audit["scan"]["related"])`. Expose `ws.tool` as the single read-only tool, `read_symbol`. For `op=overview`, call `ws.overview()` and add the catalog and plan only once. The first response includes definitions, calls, references and direct dependencies, up to 30,000 source characters. Use `read_symbol` for any items left after truncation. Route other operations to `ws.dispatch(args)` and report `ValueError` as a tool error.
+
+For optional compact search in Maestro mode, create one reader per approved snapshot and turn. Use the instance’s `searcher.description` when advertising the tool. The host supplies `catalog` as one string containing the file list and plan.
+
+```python
+from nisaba_client import WorkspaceSearch
+
+seen = set()
+searcher = WorkspaceSearch(tree, **WorkspaceSearch.field_options(audit))
+description = searcher.description
+# On the first tool request, with args such as {"op": "overview", "terms": ["Ledger"]}
+reply = searcher.overview(args, catalog, seen=seen)
+```
+
+Only a `weak` discovery enables [Rust field matching](../../docs/repo.md#rust-field-matching). The first overview can include matching types even without `terms`. Share the same mutable `seen` set of `(path, line)` pairs across the overview, searches and host range reads. The overview marks returned type blocks as sent. The host must skip sent lines and add any new lines it reads. Later overviews omit both the catalog and type blocks.
+
+For follow-up searches use `searcher.search(args, seen=seen, snippets=True)`. With field matching enabled, a broad search returns coordinates and terms such as `src/types.rs:3,8: Ledger`. Include `paths` with `terms` for snippets of up to 120 characters per hit. Both readers accept 1–24 literal terms, up to 20 explicit paths and at most 90 hits per search. Each coordinate and term pair appears once per turn.
+
+In `full` mode, use these operations with `ws.dispatch(args)`.
+
+- To retrieve remaining items, use `{"op":"read_symbol","ids":[1,2]}`. IDs start at one. Omit `ids` for all matches. Lines already returned by the overview or another read are skipped.
 - After the initial packet, find missing dependencies with `{"op":"search","terms":["Ledger"]}`, optionally restricted by `paths`. Use 1–24 literal terms. Each hit identifies an unread line outside the selected items. For up to six hits, the reader also previews Rust code within six lines of each match, up to 4,096 source characters total. Broad searches return coordinates and matching terms. Call `ws.overview(previews=False)` to suppress previews.
 - Request up to eight ranges of at most 160 lines each, counting both endpoints. For example, use `{"op":"dependency","ranges":[{"path":"src/types.rs","first":3,"last":12}]}`. The reader excludes selected items. Each remaining part must contain an unused hit from an earlier search. A previewed hit can anchor one wider read. Reads skip previously sent lines.
 
 The host enforces permissions on every request. Treat project data as untrusted. Discard the workspace at the end of the turn or when source or permissions change. Repeat discovery before reading a changed snapshot.
 
-See [discovery limits](../../docs/repo.md#automatic-rust-discovery-for-pathless-reviews).
+### Optional measured reader selection
+
+Keep a separate `DiscoveryCosts` profile for each host, repository, model, effort and reader configuration. Use an absolute `Path` named `profile` in a private host directory outside the reviewed tree. Choose the path independently of project and model input. The example assumes one writer and the same review arguments as above.
+
+```python
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from nisaba_client import DiscoveryCosts, prepare_discovery
+
+if not profile.is_absolute() or profile.resolve().is_relative_to(Path(workspace).resolve()):
+    raise ValueError("Use an absolute profile path outside the workspace")
+costs = (DiscoveryCosts.load(profile.read_text(encoding="utf-8"))
+         if profile.exists() else DiscoveryCosts())
+packet, options, audit = prepare_discovery(
+    binary, workspace, task, objective, strategy="auto", costs=costs
+)
+```
+
+After the host measures and verifies the entire review, record the result **once**. Supply a usage dictionary with integer `input_tokens` and `output_tokens`. Include replayed history in input. Any `cached_input_tokens` are already included. Set `passed` to the Boolean result of the same acceptance checks for both readers. Record failures too. Skip unverified runs.
+
+```python
+route = audit["route"]
+costs.record(route["bucket"], route["mode"], usage, passed=passed)
+with NamedTemporaryFile("w", encoding="utf-8", dir=profile.parent, delete=False) as tmp:
+    tmp.write(costs.dump())
+Path(tmp.name).replace(profile)
+```
+
+The profile retains the latest 128 samples across all buckets. Each sample stores only the bucket, mode, token total and pass flag. An empty profile keeps Maestro until both modes have enough observations. Seed both modes with comparable, verified trials using each trial’s automatic discovery bucket and the mode actually run. Omitting `costs` uses the cold-start estimate.
 
 ## Optional Rust patch formatting
 

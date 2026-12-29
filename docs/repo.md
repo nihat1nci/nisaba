@@ -35,7 +35,44 @@ The ranker matches Rust declarations, paths, compound identifiers, module names 
 
 - Eligible candidates need a Rust source path outside the test classification, a matching line and a score of at least 5. If the fourth eligible candidate is within one point of the best, the shortlist is ambiguous.
 - Discovery uses up to three eligible candidates with at least half the best score as anchors. Each can yield several sites. Weak, missing or ambiguous matches yield an empty list.
-- The [Codex adapter](../integrations/codex/nisaba_client.py) prepares a local review plan and includes locations only when available. A rejected or malformed request still fails. Check the coverage warning independently of the scores. For strong matches, the [Codex host](../integrations/codex/README.md#local-rust-discovery) uses `read_symbol` to return the selected items and direct dependencies in the first overview. Manual ranges are reserved for additional dependencies found by search. A location grants no read permission.
+
+The [Codex adapter](../integrations/codex/nisaba_client.py) defaults to a local Maestro plan without a scan or measurement bucket (`reason="default"`). Use `prepare_discovery(..., strategy="auto")` to compare readers. Keep `audit["route"]` on the host.
+
+The estimate counts distinct file and line pairs across definitions, calls, references and direct dependencies. A full overview requires a uniquely defined symbol and either at most 160 lines or a call to a uniquely defined symbol from a different owner. The same eligibility and budget checks apply with and without measurements.
+
+#### Cold start
+
+The CLI preview `--discover` and automatic reviews with `costs=None` use these estimates. The host can set `history_tokens` to a positive integer estimating the history replayed per round (default 22,000). The baseline assumes 22,000 fresh input tokens, 7,000 output tokens and six history replays. An eligible overview gets credit for one avoided round (`saved = 1`, otherwise zero). Its source is charged for three extra rounds.
+
+```text
+packet_tokens  = 12 * lines + 32 * (location_count + related_count)
+maestro_tokens = 22000 + 7000 + 6 * history_tokens
+full_tokens    = maestro_tokens - saved * history_tokens + 3 * packet_tokens
+```
+
+#### Measured costs
+
+When the host passes a [`DiscoveryCosts` profile](../integrations/codex/README.md#optional-measured-reader-selection) to automatic selection, each mode’s estimate is the rounded mean of total input plus output. This includes failed reviews, replayed history and cached input counted once. The comparison estimates token volume. It does not price cache discounts or select a model.
+
+The route’s `bucket` combines the match type (`weak` without a unique definition, `linked` with a qualifying call, otherwise `direct`) and size (`0` through 160 lines, `1` through 320, `2` through 480, `3` above 480). For example, `linked:1` covers 161–320 lines. The audit includes run and pass counts for each mode in this bucket. An empty profile starts with no observations and stays on Maestro until both modes have enough verified trials.
+
+| First matching condition | `mode` | `reason` |
+|---|---|---|
+| No definition | `maestro` | `weak` |
+| More than 480 lines or `packet_tokens > window_tokens - output_tokens` | `maestro` | `budget` |
+| Ineligible for a full overview | `maestro` | `cost` |
+| Profile supplied and either mode has fewer than three runs in this bucket | `maestro` | `insufficient` |
+| With a profile, the full reader has no passes or a lower pass rate than Maestro | `maestro` | `quality` |
+| `full_tokens < maestro_tokens` | `full` | `saving` |
+| Equal or higher estimate | `maestro` | `cost` |
+
+The [Codex host](../integrations/codex/README.md#local-rust-discovery) receives a plan in both modes. Only `full` adds locations. The local packet contains no source. Its UTF-8 byte length must fit both the plan’s `context_bytes` and the remaining window (32,768 minus 4,096 by default). Check any coverage warning separately. A location grants no read permission.
+
+### Rust field matching
+
+In Maestro mode, the [Codex host](../integrations/codex/README.md#local-rust-discovery) can pass `**WorkspaceSearch.field_options(audit)` to the reader. Only `reason="weak"` supplies the discovery query and `field_paths` from `audit["scan"]["files"]`. Type matching considers only `.rs` paths shared by that list, the approved snapshot and any requested `paths`. The host still controls access to the entire search tree.
+
+On the first overview, a `pub struct` qualifies when words in the query match at least three public field names and at least half of its public fields, ignoring case. The reader prioritizes more matches and can include directly referenced public structs and enums. It skips ambiguous type names and accepts only simple declarations spanning at most 32 lines without nested braces, plus up to three preceding attribute lines. Returned blocks share a limit of six types, 96 lines and 4,096 UTF-8 bytes of source.
 
 ## Optional Git comparison
 

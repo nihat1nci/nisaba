@@ -2,10 +2,12 @@
 
 ## Unreleased · source only
 
+- On weak Rust discovery, let the first Codex overview include small public types matched by field names. Keep broad searches compact and skip lines already returned.
+- Let the Codex host compare reader costs using verified token totals and pass rates. Keep Maestro when a supplied profile has too few comparable runs or the full reader falls short on quality.
 - Weight automatic Rust dependencies by size, caller count and query matches. Preview small Rust search results and allow one wider read per match without repeating lines.
 - Support up to 24 search terms in the Codex symbol reader and include an optional local Rust 2024 patch formatter in the adapter archive.
 
-- Return selected Rust symbols and their direct dependencies together in the first Codex `read_symbol` overview. Skip repeated lines and keep the local Maestro plan alone for low-confidence matches.
+- Default pathless Codex reviews to a local Maestro plan without a repository scan. Opt into automatic discovery to compare estimated token usage. Include references and direct dependencies in the first full overview and skip previously sent lines.
 - Allow the Codex review host to select a model and effort from a measured catalog. Keep the strong offer when comparisons lack evidence.
 - Require the correct location and a matching explanation for each planted defect in routing trials. Score clean projects strictly and label historical results separately.
 - Check outbound content and target approval before sharing a review with another client. Preserve the last good Maestro journal when a replacement fails.
@@ -21,7 +23,7 @@
 - Add an opt-in [routed review](docs/routing.md#run-a-routed-review) and a [benchmark](docs/routing.md#current-grading-and-evidence) on projects with executable proof of every planted defect.
 - Add an [Antigravity CLI adapter](integrations/antigravity/README.md) and an opt-in [cross review](integrations/cross-review/README.md) with Claude Code and Antigravity CLI.
 
-## 2.0.0-rc.2 · 24 December 2026 · [public pre-release](https://github.com/nihat1nci/nisaba-go/releases/tag/v2.0.0-rc.2)
+## 2.0.0-rc.2 · 24 December 2026 · [public pre-release](https://github.com/nihat1nci/nisaba/releases/tag/v2.0.0-rc.2)
 
 - Keep memory reads and skill editing independent of the calling client's build directory. Use a fresh working directory for each request under the validated local user profile. Retain the two-second default budget, 37 file checks and separate worker.
 - Restore RC1 through the project rollback mechanism. No global TEMP or TMP setting changes.
